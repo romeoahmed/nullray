@@ -1,10 +1,7 @@
-// @types/web and @types/webworker do not declare tier 2 yet; the adapter is checked at runtime.
-const textureFormatsTier2 = "texture-formats-tier2" as GPUFeatureName;
-
 /** Native features shared by rendering and comparable GPU benchmarks. */
 export const requiredFeatures = [
   "subgroups",
-  textureFormatsTier2,
+  "texture-formats-tier2",
 ] as const satisfies readonly GPUFeatureName[];
 
 /** I/Q/U, source domains, asymptotic directions and transmission are written in one path pass. */

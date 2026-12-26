@@ -95,8 +95,8 @@ describe("Coupled scene validation", () => {
       previous = changed.value;
     }
   });
-  test("scene construction retains a valid coupled spacetime after GPU quantization", () => {
-    fc.assert(
+  test("scene construction retains a valid coupled spacetime after GPU quantization", async () => {
+    await fc.assert(
       fc.property(
         fc.double({ min: 0, max: 0.99, noNaN: true }),
         fc.double({ min: -Math.PI, max: Math.PI, noNaN: true }),
@@ -180,8 +180,8 @@ describe("Coupled scene validation", () => {
 });
 
 describe("Camera and navigation", () => {
-  test("camera turns preserve handedness, orthogonality, and full-sphere orientation", () => {
-    fc.assert(
+  test("camera turns preserve handedness, orthogonality, and full-sphere orientation", async () => {
+    await fc.assert(
       fc.property(
         fc.double({ min: -Math.PI, max: Math.PI, noNaN: true }),
         fc.double({ min: -Math.PI, max: Math.PI, noNaN: true }),

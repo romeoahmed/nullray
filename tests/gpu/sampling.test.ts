@@ -176,7 +176,7 @@ test("generated HDR histories match direct sums without renormalizing missing sa
   );
   const sample = fc.tuple(fc.integer({ min: -256, max: 1024 }), fc.integer({ min: 0, max: 16 }));
   await fc.assert(
-    fc.asyncProperty(fc.array(sample, { minLength: 1, maxLength: 64 }), async (samples) => {
+    fc.property(fc.array(sample, { minLength: 1, maxLength: 64 }), async (samples) => {
       let sum = 0;
       let missing = 0;
       let output: GPUTexture | undefined;

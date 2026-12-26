@@ -3,8 +3,8 @@ import { expect, test } from "vitest";
 
 import { resolutionScale, nextPixelBudget } from "../../src/runtime/worker/resolution.ts";
 
-test("explicit resolution stays exact and only Auto playback uses the pixel budget", () => {
-  fc.assert(
+test("explicit resolution stays exact and only Auto playback uses the pixel budget", async () => {
+  await fc.assert(
     fc.property(
       fc.integer({ min: 1, max: 16384 }),
       fc.integer({ min: 1, max: 16384 }),

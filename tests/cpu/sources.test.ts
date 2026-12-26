@@ -113,9 +113,9 @@ describe("Charged thermal disks", () => {
 });
 
 describe("Spectral transfer", () => {
-  test("blackbody temperature shifting obeys wavelength radiance transport", () => {
+  test("blackbody temperature shifting obeys wavelength radiance transport", async () => {
     // Stay above the underflow tail so the ratio measures transport, not 0/0.
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.double({ min: 0.3, max: 3, noNaN: true }),
         fc.double({ min: 400e-9, max: 700e-9, noNaN: true }),

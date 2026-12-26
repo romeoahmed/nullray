@@ -31,7 +31,7 @@ Tools run on their defaults; each file states only what the project needs.
 | [vite.config.ts](../../vite.config.ts)       | `esnext` output, so native syntax such as `using` ships unlowered                                         |
 | [vitest.config.ts](../../vitest.config.ts)   | Four projects discovered by directory: `tests/{cpu,gpu,browser,visual}/**/*.test.ts`                      |
 | [tsconfig.json](../../tsconfig.json)         | Strict, erasable, type-only-import ESM without emission; three environment projects                       |
-| [.oxlintrc.json](../../.oxlintrc.json)       | Type-aware linting with TypeScript diagnostics; correctness, suspicious and perf findings are errors      |
+| [.oxlintrc.json](../../.oxlintrc.json)       | Type-aware linting and diagnostics via `tsrs`. Correctness, suspicious and perf findings are errors       |
 | [.oxfmtrc.json](../../.oxfmtrc.json)         | Import sorting                                                                                            |
 | [.stylelintrc.json](../../.stylelintrc.json) | The standard config, custom-property checks against the theme, and whitespace rules left to the formatter |
 
@@ -64,6 +64,6 @@ In WGSL, document packed lanes, normalization, arithmetic prerequisites and vali
 
 ## Native browser baseline
 
-The renderer needs a secure context and WebGPU with `subgroups`, `texture-formats-tier2`, six storage textures per stage and the WGSL language feature `readonly_and_readwrite_storage_textures`. [device.ts](../../src/gpu/device.ts) requests and checks these; see [WebGPU texture tiers](https://www.w3.org/TR/webgpu/#texture-formats-tier2) and [WGSL](https://www.w3.org/TR/WGSL/). `@types/web` does not yet declare the tier-2 feature name, so one assertion bridges that gap.
+The renderer needs a secure context and WebGPU with `subgroups`, `texture-formats-tier2`, six storage textures per stage and the WGSL language feature `readonly_and_readwrite_storage_textures`. [device.ts](../../src/gpu/device.ts) requests and checks these. See [WebGPU texture tiers](https://www.w3.org/TR/webgpu/#texture-formats-tier2) and [WGSL](https://www.w3.org/TR/WGSL/).
 
 The interface also uses OffscreenCanvas in a dedicated worker, Display P3 `rgba16float` presentation, device-pixel `ResizeObserver` sizes, popovers and dialog invoker commands, exclusive `<details>`, CSS nesting, layers, subgrid and OKLCH relative colors. Script uses `DisposableStack`, `Float16Array`, iterator helpers and `Promise.withResolvers`. Nothing emulates a missing API.

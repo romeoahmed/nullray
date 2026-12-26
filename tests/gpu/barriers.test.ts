@@ -62,7 +62,7 @@ test("radial source-exclusion signs agree with exact dyadic arithmetic", async (
     finite(1, 100),
   );
   await fc.assert(
-    fc.asyncProperty(fc.array(candidate, { maxLength: 24 }), async (generated) => {
+    fc.property(fc.array(candidate, { maxLength: 24 }), async (generated) => {
       const cases = [...fixed, ...generated];
       const inputs = new Float32Array(cases.flat());
       const output = await computeReadback(

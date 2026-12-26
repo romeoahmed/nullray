@@ -52,13 +52,13 @@ describe("Session transitions", () => {
     expect(encodeView(initialSession.view)).toBe(before);
   });
 
-  test("presentation action sequences retain physical state, last writes, and input immutability", () => {
+  test("presentation action sequences retain physical state, last writes, and input immutability", async () => {
     const controls = fc.record({
       exposure: fc.double({ min: -6, max: 6, noNaN: true }),
       bloom: fc.double({ min: 0, max: 1, noNaN: true }),
       whiteBalance: fc.integer({ min: 2500, max: 12000 }),
     });
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(controls, { minLength: 1, maxLength: 20 }), (edits) => {
         let state = initialSession;
         for (const edit of edits) {
@@ -116,8 +116,8 @@ describe("Portable views", () => {
     analyzer: null,
   } as const;
 
-  test("view links retain camera, physical inputs, display, and emission epoch", () => {
-    fc.assert(
+  test("view links retain camera, physical inputs, display, and emission epoch", async () => {
+    await fc.assert(
       fc.property(
         fc.double({ min: -6, max: 6, noNaN: true }),
         fc.double({ min: 0, max: 100000, noNaN: true }),
@@ -139,7 +139,7 @@ describe("Portable views", () => {
     );
   });
 
-  test("view links reject malformed, missing, unknown-version, and nonphysical inputs atomically", () => {
+  test("view links reject malformed, missing, unknown-version, and nonphysical inputs atomically", async () => {
     const valid: unknown = JSON.parse(decodeURIComponent(encodeView(snapshot).slice(6)));
     if (typeof valid !== "object" || valid === null) {
       throw new Error("Missing encoded view.");
@@ -176,7 +176,7 @@ describe("Portable views", () => {
       expect(decodeView(fragment).kind).toBe("invalid");
     }
     expect(decodeView("")).toEqual({ kind: "empty" });
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.oneof(
           fc.string(),

@@ -3,7 +3,7 @@ import { expect, test } from "vitest";
 
 import { sampleCounts, sampleOffset } from "../../src/gpu/imaging/sampling.ts";
 
-test("settled pixel quadrature spreads unique samples and integrates affine radiance without bias", () => {
+test("settled pixel quadrature spreads unique samples and integrates affine radiance without bias", async () => {
   const points = Array.from({ length: sampleCounts.settle }, (_, i) => sampleOffset("settle", i));
   expect(new Set(points.map(([x, y]) => `${x},${y}`)).size).toBe(points.length);
   for (const axis of [0, 1] as const) {
@@ -11,7 +11,7 @@ test("settled pixel quadrature spreads unique samples and integrates affine radi
     expect(Math.min(...values)).toBeLessThan(-0.25);
     expect(Math.max(...values)).toBeGreaterThan(0.25);
   }
-  fc.assert(
+  await fc.assert(
     fc.property(
       fc.tuple(
         fc.double({ min: -100, max: 100, noNaN: true }),

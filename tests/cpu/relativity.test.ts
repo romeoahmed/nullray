@@ -437,9 +437,9 @@ test("custom coordinate velocities use the light cone, and static observers stop
 });
 
 // These regular exterior/negative-radius charts complement the explicit horizon/axis families above.
-test("generated observer boosts preserve the light cone, measured energy and metric inverse", () => {
+test("generated observer boosts preserve the light cone, measured energy and metric inverse", async () => {
   const component = fc.double({ min: -0.4, max: 0.4, noNaN: true });
-  fc.assert(
+  await fc.assert(
     fc.property(
       fc.double({ min: -1.2, max: 1.2, noNaN: true }),
       fc.double({ min: -0.8, max: 0.8, noNaN: true }),
