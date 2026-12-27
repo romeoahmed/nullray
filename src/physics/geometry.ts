@@ -1,5 +1,16 @@
-import type { Spacetime } from "./spacetime.ts";
 import type { Vec3 } from "./vector.ts";
+
+/**
+ * Signed Kerr–Newman spin and charge in units `G = c = M = 1`.
+ *
+ * @remarks
+ * `spin = Jc/(GM²)` and `charge = Q/(sqrt(4πε₀G) M)` in terms of SI inputs.
+ * This value type does not validate the parameters or require a horizon.
+ */
+export interface Spacetime {
+  readonly spin: number;
+  readonly charge: number;
+}
 
 /**
  * Four components ordered as Cartesian Kerr–Schild `(T, X, Y, Z)`.
@@ -39,46 +50,68 @@ export interface KerrPoint {
   readonly chart: KerrChart;
 }
 
-/** Real regular horizons. Schwarzschild's zero root is a singularity, not an inner horizon. */
-export type Horizons =
+/** Host classification and signed residual of Δ. The singular zero root is excluded. */
+export type Horizons = { readonly discriminant: number } & (
   | { readonly kind: "none" }
-  | { readonly kind: "single"; readonly outer: number }
-  | { readonly kind: "extremal"; readonly radius: number }
-  | { readonly kind: "pair"; readonly outer: number; readonly inner: number };
+  | { readonly kind: "single"; readonly outer: 2 }
+  | { readonly kind: "extremal"; readonly outer: 1 }
+  | { readonly kind: "pair"; readonly outer: number; readonly inner: number }
+);
 
-/**
- * Classify the roots of Δ without clamping a horizonless geometry.
- *
- * @returns Regular horizon radii in M, distinguishing the singular Schwarzschild zero root.
- * Requires finite parameters, which scene construction guarantees.
- */
-export function horizons({ spin: a, charge: q }: Spacetime): Horizons {
-  const squared = a * a + q * q;
-  if (squared > 1) {
-    return { kind: "none" };
-  }
-  if (squared === 1) {
-    return { kind: "extremal", radius: 1 };
-  }
-  if (squared === 0) {
-    return { kind: "single", outer: 2 };
-  }
-  const outer = 1 + Math.sqrt(1 - squared);
-  return { kind: "pair", outer, inner: squared / outer };
+/** Subtract the larger square first. Both f32 squares are exact in binary64.
+ * Near extremality subtracting a square in [1/2, 2] from 1 is also exact.
+ * Summing first would lose a small nonzero charge at |a| = 1. */
+function residual(x: number, y: number): number {
+  return 1 - Math.max(x, y) - Math.min(x, y);
 }
 
-/** Regular horizon radii in M, ordered outward; empty for a horizonless geometry. */
-export function horizonRadii(space: Spacetime): readonly number[] {
-  const structure = horizons(space);
-  switch (structure.kind) {
+/** Classify a finite geometry and retain the small root by the product of the roots. */
+export function horizons({ spin: a, charge: q }: Spacetime): Horizons {
+  const x = a * a;
+  const y = q * q;
+  const discriminant = residual(x, y);
+  if (discriminant < 0) {
+    return { kind: "none", discriminant };
+  }
+  if (discriminant === 0) {
+    return { kind: "extremal", discriminant, outer: 1 };
+  }
+  if (x + y === 0) {
+    return { kind: "single", discriminant, outer: 2 };
+  }
+  const outer = 1 + Math.sqrt(discriminant);
+  return { kind: "pair", discriminant, outer, inner: (x + y) / outer };
+}
+
+/** Fixed Kerr–Newman parameters and their shared horizon classification. */
+export interface KerrMetric extends Spacetime {
+  readonly roots: Horizons;
+}
+
+/** Resolve finite parameters once. The scene boundary owns optical quantization. */
+export function kerrMetric({ spin, charge }: Spacetime): KerrMetric {
+  return { spin, charge, roots: horizons({ spin, charge }) };
+}
+
+/** Δ at signed radius r, or x²Δ(1/x) in the reciprocal chart including x = 0. */
+export function radialDelta(roots: Horizons, x: number, inverse = false): number {
+  if (roots.kind === "none") {
+    return inverse ? (1 - x) ** 2 - roots.discriminant * x * x : (x - 1) ** 2 - roots.discriminant;
+  }
+  const small = roots.kind === "pair" ? roots.inner : roots.kind === "extremal" ? 1 : 0;
+  return inverse ? (1 - roots.outer * x) * (1 - small * x) : (x - roots.outer) * (x - small);
+}
+
+/** Regular horizon radii in M, ordered outward. */
+export function horizonRadii(roots: Horizons): readonly number[] {
+  switch (roots.kind) {
     case "none":
       return [];
     case "single":
-      return [structure.outer];
     case "extremal":
-      return [structure.radius];
+      return [roots.outer];
     case "pair":
-      return [structure.inner, structure.outer];
+      return [roots.inner, roots.outer];
   }
 }
 
@@ -92,12 +125,14 @@ export function stationaryLimits(
   { spin: a, charge: q }: Spacetime,
   inclination: number,
 ): readonly [inner: number, outer: number] | undefined {
-  const squared = (a * Math.cos(inclination)) ** 2 + q * q;
-  if (!Number.isFinite(squared) || squared > 1) {
+  const x = (a * polarTrig(inclination)[1]) ** 2;
+  const y = q * q;
+  const discriminant = residual(x, y);
+  if (!(discriminant >= 0)) {
     return undefined;
   }
-  const outer = 1 + Math.sqrt(1 - squared);
-  return [squared / outer, outer];
+  const outer = 1 + Math.sqrt(discriminant);
+  return [(x + y) / outer, outer];
 }
 
 /**
@@ -109,6 +144,7 @@ export function stationaryLimits(
  * are the oblate metric functions in M². The input point is borrowed.
  */
 export interface KerrGeometry {
+  readonly space: KerrMetric;
   readonly point: KerrPoint;
   readonly position: Vec3;
   readonly principal: FourVector;
@@ -122,10 +158,10 @@ export interface KerrGeometry {
 /**
  * Construct metric data at a finite event, including regular axes and signed radius.
  *
- * @returns Geometry borrowing `point`, or `undefined` for invalid coordinates,
+ * @returns Geometry borrowing `space` and `point`, or `undefined` for invalid coordinates,
  * Σ = 0, or nonrepresentable intermediate metric data.
  */
-export function kerrGeometry(space: Spacetime, point: KerrPoint): KerrGeometry | undefined {
+export function kerrGeometry(space: KerrMetric, point: KerrPoint): KerrGeometry | undefined {
   const { spin: a, charge: q } = space;
   const { radius: r, inclination: theta, azimuth: phi } = point;
   if (![a, q, r, theta, phi].every(Number.isFinite) || theta < 0 || theta > Math.PI) {
@@ -136,7 +172,7 @@ export function kerrGeometry(space: Spacetime, point: KerrPoint): KerrGeometry |
   const sp = Math.sin(phi);
   const sign = chartSign(point.chart);
   const sigma = r * r + (a * cosine) ** 2;
-  const delta = r * r - 2 * r + a * a + q * q;
+  const delta = radialDelta(space.roots, r);
   if (!(sigma > 0) || !Number.isFinite(sigma + delta)) {
     return undefined;
   }
@@ -145,6 +181,7 @@ export function kerrGeometry(space: Spacetime, point: KerrPoint): KerrGeometry |
     return undefined;
   }
   return {
+    space,
     point,
     position: [(r * cp - sign * a * sp) * sine, (r * sp + sign * a * cp) * sine, r * cosine],
     principal: [1, sign * sine * cp, sign * sine * sp, sign * cosine],
@@ -197,6 +234,11 @@ export function inner(geometry: KerrGeometry, left: FourVector, right: FourVecto
   return contract(lower(geometry, left), right);
 }
 
+/** Rescale a vector or covector without changing charts or index position. */
+export function scaleFour(v: FourVector, scale: number): FourVector {
+  return [v[0] * scale, v[1] * scale, v[2] * scale, v[3] * scale];
+}
+
 /** Linear combination used for tetrads and physical four-momenta. */
 export function combine(left: FourVector, a: number, right: FourVector, b: number): FourVector {
   return [
@@ -211,20 +253,21 @@ export function combine(left: FourVector, a: number, right: FourVector, b: numbe
  * Push an oblate `(T, r, θ, ψ)` tangent into Cartesian Kerr–Schild components.
  *
  * @remarks
- * The time component is KS time T, not null time w. `space` must match
- * `geometry`; both representations use the same path parameter.
+ * The time component is KS time T. Both representations use the same path parameter.
  */
-export function toCartesian(
-  space: Spacetime,
-  geometry: KerrGeometry,
-  tangent: FourVector,
-): FourVector {
+export function toCartesian(geometry: KerrGeometry, tangent: FourVector): FourVector {
+  const [sine] = polarTrig(geometry.point.inclination);
+  return pushOblateRates(geometry, [tangent[0], tangent[1], tangent[2], sine * tangent[3]]);
+}
+
+/** Push (T′, r′, θ′, sinθ ψ′) without a longitude division on the axis. */
+export function pushOblateRates(geometry: KerrGeometry, tangent: FourVector): FourVector {
   const { radius: r, inclination: theta } = geometry.point;
   const sign = chartSign(geometry.point.chart);
   const [sine, cosine] = polarTrig(theta);
-  const radial = tangent[1] - sign * space.spin * sine * sine * tangent[3];
-  const polar = r * tangent[2] - sign * space.spin * sine * cosine * tangent[3];
-  const azimuthal = sign * space.spin * cosine * tangent[2] + r * sine * tangent[3];
+  const radial = tangent[1] - sign * geometry.space.spin * sine * tangent[3];
+  const polar = r * tangent[2] - sign * geometry.space.spin * cosine * tangent[3];
+  const azimuthal = sign * geometry.space.spin * cosine * tangent[2] + r * tangent[3];
   const n = geometry.principal;
   const t = geometry.polar;
   const p = geometry.azimuthal;
@@ -240,28 +283,32 @@ export function toCartesian(
  * Pull a Cartesian tangent into oblate `(T, r, θ, ψ)` components.
  *
  * @returns A fresh tuple, or `undefined` on either axis where longitude is undefined.
- * `space` must match `geometry`; this helper does not validate arbitrary tangents.
  */
-export function fromCartesian(
-  space: Spacetime,
-  geometry: KerrGeometry,
-  tangent: FourVector,
-): FourVector | undefined {
-  const { radius: r, inclination: theta } = geometry.point;
+export function fromCartesian(geometry: KerrGeometry, tangent: FourVector): FourVector | undefined {
+  const theta = geometry.point.inclination;
   if (theta === 0 || theta === Math.PI) {
     return undefined;
   }
+  const [t, r, polar, scaled] = oblateRates(geometry, tangent);
+  return [t, r, polar, scaled / Math.sin(theta)];
+}
+
+/** Resolve a KS tangent into (T′, r′, θ′, sinθ ψ′) in the chosen axial basis. */
+export function oblateRates(geometry: KerrGeometry, tangent: FourVector): FourVector {
+  const { radius: r, inclination: theta } = geometry.point;
   const sign = chartSign(geometry.point.chart);
   const [sine, cosine] = polarTrig(theta);
   const radial = sign * (contract(geometry.principal, tangent) - tangent[0]);
   const polar = contract(geometry.polar, tangent);
   const azimuthal = contract(geometry.azimuthal, tangent);
-  const thetaVelocity = (r * polar + sign * space.spin * cosine * azimuthal) / geometry.sigma;
-  const scaledPhiVelocity = (-sign * space.spin * cosine * polar + r * azimuthal) / geometry.sigma;
+  const thetaVelocity =
+    (r * polar + sign * geometry.space.spin * cosine * azimuthal) / geometry.sigma;
+  const scaledPhiVelocity =
+    (-sign * geometry.space.spin * cosine * polar + r * azimuthal) / geometry.sigma;
   return [
     tangent[0],
-    radial + sign * space.spin * sine * scaledPhiVelocity,
+    radial + sign * geometry.space.spin * sine * scaledPhiVelocity,
     thetaVelocity,
-    scaledPhiVelocity / sine,
+    scaledPhiVelocity,
   ];
 }

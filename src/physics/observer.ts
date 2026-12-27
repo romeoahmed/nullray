@@ -1,5 +1,6 @@
 import { chartSign, combine, contract, inner, lower } from "./geometry.ts";
 import type { FourVector, KerrGeometry } from "./geometry.ts";
+import { motionComponents } from "./motion.ts";
 import type { Vec3 } from "./vector.ts";
 
 /**
@@ -14,6 +15,33 @@ export interface ObserverFrame {
   readonly radial: FourVector;
   readonly polar: FourVector;
   readonly azimuthal: FourVector;
+}
+
+/**
+ * Column-major (E, dr/dγ, pθ, L/sin θ) map for detector-frame momenta.
+ * Project the four basis vectors before quantization. In a radial frame of a
+ * spherical spacetime both transverse components are known exactly, including
+ * for a ray whose tiny impact parameter would be lost in Cartesian rounding.
+ *
+ * @returns Fresh f32 storage. The Cartesian frame still supplies polarization.
+ */
+export function launchMatrix(
+  geometry: KerrGeometry,
+  frame: ObserverFrame,
+  radialFrame: boolean,
+): Float32Array<ArrayBuffer> {
+  const u = motionComponents(geometry, frame.velocity);
+  const radial = motionComponents(geometry, frame.radial);
+  if (geometry.space.spin === 0 && radialFrame) {
+    const r = geometry.point.radius;
+    return new Float32Array([u[0], u[1], 0, 0, radial[0], radial[1], 0, 0, 0, 0, r, 0, 0, 0, 0, r]);
+  }
+  return new Float32Array([
+    ...u,
+    ...radial,
+    ...motionComponents(geometry, frame.polar),
+    ...motionComponents(geometry, frame.azimuthal),
+  ]);
 }
 
 /** A horizon-regular reference frame; its accelerated motion is not free fall. */
@@ -95,7 +123,8 @@ export function staticObserver(geometry: KerrGeometry): ObserverFrame | undefine
 }
 
 /** Zero-angular-momentum circular observer wherever its stationary worldline is timelike. */
-export function zamoObserver(geometry: KerrGeometry, spin: number): ObserverFrame | undefined {
+export function zamoObserver(geometry: KerrGeometry): ObserverFrame | undefined {
+  const { spin } = geometry.space;
   const { radius } = geometry.point;
   const sine2 = geometry.principal[1] ** 2 + geometry.principal[2] ** 2;
   const denominator = radius * radius + spin * spin * (1 + geometry.factor * sine2);

@@ -1,8 +1,12 @@
-import { circularOrbit } from "./spacetime.ts";
-import type { Spacetime } from "./spacetime.ts";
+import { circularOrbit } from "./circular-orbits.ts";
+import type { KerrMetric } from "./geometry.ts";
+import { solarGravitationalRadius, speedOfLight } from "./units.ts";
+
+/** Shared by the GPU allocation and the radial quadrature. */
+export const diskProfileSize = 512;
 
 /**
- * Log-radius samples of unit-accretion-rate, zero-inner-torque disk flux.
+ * Samples concentrated near the inner edge of unit-accretion-rate, zero-inner-torque disk flux.
  *
  * @remarks
  * Radii are in M. The profile owns its flux and temperature arrays; readonly
@@ -11,8 +15,12 @@ import type { Spacetime } from "./spacetime.ts";
 export interface DiskProfile {
   readonly inner: number;
   readonly outer: number;
+  /** Two coordinate orbital periods at the inner edge in M, for renewal of the disk texture. */
+  readonly cohortDuration: number;
   /** Multiplier giving the tapered inverse-square vertical column unit peak. */
   readonly columnNormalization: number;
+  /** Maximum dimensionless flux from one face at the sampled radii. */
+  readonly peakFlux: number;
   readonly flux: Float64Array<ArrayBuffer>;
   /** Temperature divided by the peak temperature, ready for GPU interpolation. */
   readonly temperature: Float32Array<ArrayBuffer>;
@@ -32,37 +40,56 @@ export function diskColumnNormalization(inner: number, outer: number): number {
 }
 
 /** Analytic charged-orbit derivatives entering the Page–Thorne radial conservation law. */
-function orbitGradient(space: Spacetime, r: number) {
+function orbitGradient(space: KerrMetric, r: number) {
   const orbit = circularOrbit(space, r, 1);
   if (!orbit) {
     throw new RangeError("Disk flux requires timelike circular emitters.");
   }
   const { spin: a, charge: q } = space;
-  const { omega, ut } = orbit;
   const root = Math.sqrt(r - q * q);
   const denominator = r * r + a * root;
   const omegaDerivative = ((r * r) / (2 * root) - 2 * r * root) / denominator ** 2;
-  const gravity = 2 / r - (q * q) / (r * r);
-  const gravityDerivative = -2 / (r * r) + (2 * q * q) / (r * r * r);
-  const tphi = -a * gravity;
-  const phiPhi = r * r + a * a + a * a * gravity;
-  const momentum = tphi + omega * phiPhi;
-  const momentumDerivative =
-    -a * gravityDerivative + omegaDerivative * phiPhi + omega * (2 * r + a * a * gravityDerivative);
-  // Circular radial force balance gives (u^t)' = (u^t)^3 Ω' (g_tφ + Ω g_φφ).
-  const angularMomentumDerivative =
-    momentumDerivative * ut + momentum * momentum * ut ** 3 * omegaDerivative;
+  // (E − ΩL)L′ = −R″/(4r√(r−q²)). The stability zero is the ISCO
+  // boundary condition, without subtracting two large derivatives there.
   return {
-    integrand: angularMomentumDerivative / ut,
-    prefactor: (-omegaDerivative * ut * ut) / (4 * Math.PI * r),
+    omega: orbit.omega,
+    integrand: -orbit.radialStability / (4 * r * root),
+    prefactor: (-omegaDerivative * orbit.ut ** 2) / (4 * Math.PI * r),
   };
+}
+
+/**
+ * Convert the peak flux from one disk face to effective temperature in kelvin.
+ * The mass is in nominal solar masses and the rest-mass accretion rate in kg/s.
+ */
+export function steadyTemperature(
+  profile: DiskProfile,
+  massSolar: number,
+  accretionRate: number,
+): number {
+  const sigma = 5.670374419e-8;
+  // Root the dimensional factors separately. Large M and Ṁ can give
+  // a finite temperature even when squaring a length first loses it.
+  const scale =
+    (profile.peakFlux / sigma) ** 0.25 * Math.sqrt(speedOfLight / solarGravitationalRadius);
+  return (scale * accretionRate ** 0.25) / Math.sqrt(massSolar);
+}
+
+/** Initialize a steady surface at the prescribed peak temperature, in kg/s. */
+export function matchingAccretionRate(
+  profile: DiskProfile,
+  massSolar: number,
+  kelvin: number,
+): number {
+  return (kelvin / steadyTemperature(profile, massSolar, 1)) ** 4;
 }
 
 /**
  * Integrate the Page–Thorne flux shape for neutral, orientation +1 emitters.
  *
  * @remarks
- * Uses Simpson cells between logarithmic radial nodes with zero inner torque.
+ * Uses four-point Gauss–Lobatto cells with log(r/inner) proportional to squared grid position.
+ * The extra inner resolution captures the steep onset at a zero-torque edge.
  * Checks sampled emitter existence and finite nonnegative flux; it does not
  * prove orbital stability throughout the continuous annulus.
  *
@@ -73,10 +100,10 @@ function orbitGradient(space: Spacetime, r: number) {
  * @throws RangeError - If emitter evaluation or flux normalization fails inside the annulus.
  */
 export function createDiskProfile(
-  space: Spacetime,
+  space: KerrMetric,
   inner: number,
   outer: number,
-  size = 512,
+  size = diskProfileSize,
 ): DiskProfile {
   const flux = new Float64Array(size);
   const temperature = new Float32Array(size);
@@ -84,13 +111,21 @@ export function createDiskProfile(
   let integral = 0;
   let previousRadius = inner;
   let previous = orbitGradient(space, inner);
+  const cohortDuration = (4 * Math.PI) / previous.omega;
   let maximum = 0;
   for (let index = 1; index < size; index++) {
-    const r = inner * Math.exp((logRange * index) / (size - 1));
+    const r = index === size - 1 ? outer : inner * Math.exp(logRange * (index / (size - 1)) ** 2);
     const current = orbitGradient(space, r);
-    const middle = orbitGradient(space, (r + previousRadius) / 2);
+    const midpoint = (r + previousRadius) / 2;
+    const width = r - previousRadius;
+    // Reuse both adjacent endpoints. The interior nodes are ±1/√5
+    // on [−1, 1], giving exact cell integrals for polynomials up to degree 5.
+    const offset = width / (2 * Math.sqrt(5));
+    const left = orbitGradient(space, midpoint - offset);
+    const right = orbitGradient(space, midpoint + offset);
     integral +=
-      ((r - previousRadius) * (previous.integrand + 4 * middle.integrand + current.integrand)) / 6;
+      (width / 12) *
+      (previous.integrand + 5 * (left.integrand + right.integrand) + current.integrand);
     const value = current.prefactor * integral;
     if (!(value >= 0) || !Number.isFinite(value)) {
       throw new RangeError("Disk flux left the stable circular-emitter domain.");
@@ -109,7 +144,9 @@ export function createDiskProfile(
   return {
     inner,
     outer,
+    cohortDuration,
     flux,
+    peakFlux: maximum,
     temperature,
     columnNormalization: diskColumnNormalization(inner, outer),
   };

@@ -28,12 +28,20 @@ export default defineConfig({
           include: ["tests/cpu/**/*.test.ts"],
           // Node runs erasable TypeScript directly.
           experimental: { viteModuleRunner: false },
-          benchmark: { include: ["benchmarks/cpu*.bench.ts"] },
+          benchmark: { include: [] },
         },
       },
-      browserProject("gpu", 1, ["benchmarks/!(cpu*).bench.ts"]),
-      browserProject("browser", 2),
-      browserProject("visual", 3),
+      browserProject("gpu", 1, ["benchmarks/optics.bench.ts"]),
+      browserProject("browser", 2, ["benchmarks/observation.bench.ts"]),
+      {
+        test: {
+          name: "visual",
+          benchmark: { include: [] },
+          include: ["tests/visual/**/*.test.ts"],
+          sequence: { groupOrder: 3 },
+          experimental: { viteModuleRunner: false },
+        },
+      },
     ],
   },
 });

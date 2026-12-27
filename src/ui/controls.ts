@@ -1,15 +1,26 @@
+import { matchingAccretionRate } from "../physics/disk.ts";
 import type { Jet } from "../physics/jet.ts";
 import { oneOf } from "../scene/decode.ts";
 import { initialJet } from "../scene/jet.ts";
 import { initialPlasma } from "../scene/plasma.ts";
 import type { PhysicalObserver } from "../scene/preparation.ts";
-import { viewChoices } from "../scene/presentation.ts";
+import { viewChoices, isReference, isPhotographic } from "../scene/presentation.ts";
 import type { Observer } from "../scene/scene.ts";
 import type { Action, Session } from "../scene/session.ts";
 import { element } from "./elements.ts";
+import { bindQuantity, decimal } from "./quantity.ts";
+import { diskLimitText } from "./readouts.ts";
 
 const degrees = (radians: number) => (radians * 180) / Math.PI;
 const radians = (angle: number) => (angle * Math.PI) / 180;
+
+// Touch drags on a native range can continue without matching :active.
+// Follow capture on both panels, including release after pointercancel.
+function adjustment({ target, type }: PointerEvent) {
+  if (target instanceof HTMLInputElement && target.type === "range") {
+    target.closest(".quantity")?.toggleAttribute("data-adjusting", type === "gotpointercapture");
+  }
+}
 
 /**
  * Bind native controls to domain actions under the caller's abort signal.
@@ -24,28 +35,30 @@ export function bindControls(
   dispatch: (action: Action) => void,
   signal: AbortSignal,
 ): () => void {
+  root.addEventListener("gotpointercapture", adjustment, { signal });
+  root.addEventListener("lostpointercapture", adjustment, { signal });
+  signal.addEventListener(
+    "abort",
+    () => {
+      for (const row of root.querySelectorAll("[data-adjusting]")) {
+        row.removeAttribute("data-adjusting");
+      }
+    },
+    { once: true },
+  );
+
   const sync: ((state: Session) => void)[] = [];
   const range = (
     id: string,
-    read: (state: Session) => number,
+    read: (state: Session) => number | null,
     action: (state: Session, value: number) => Action,
-    format: (value: number) => string,
   ) => {
-    const input = element(root, `#${id}`, HTMLInputElement);
-    const output = element(root, `#${id}-value`, HTMLOutputElement);
-    input.addEventListener("input", () => dispatch(action(current(), input.valueAsNumber)), {
-      signal,
-    });
-    const minimum = Number(input.min),
-      maximum = Number(input.max);
+    const set = bindQuantity(root, id, (value) => dispatch(action(current(), value)), signal);
     sync.push((state) => {
       const value = read(state);
-      input.min = String(Math.min(minimum, value));
-      input.max = String(Math.max(maximum, value));
-      input.value = String(value);
-      const description = format(value);
-      output.value = description;
-      input.ariaValueText = description;
+      if (value !== null) {
+        set(value);
+      }
     });
   };
   const select = <T extends string>(
@@ -76,14 +89,10 @@ export function bindControls(
       ({ view }, value) => ({
         type: "scene",
         value: {
-          observer: view.scene.observer,
-          jet: view.scene.jet,
-          plasma: view.scene.plasma,
-          camera: view.scene.camera,
+          ...view.scene,
           space: { ...view.scene.space, [key]: value },
         },
       }),
-      (value) => value.toFixed(2),
     );
   }
   select(
@@ -97,10 +106,10 @@ export function bindControls(
     ["zamo", "static", "regular", "freefall", "custom"],
     ({ view }) => view.scene.observer.motion.kind,
     ({ view: { scene } }, kind) => {
-      const u = scene.prepared.frame.velocity;
+      const u = scene.prepared.initialVelocity;
       const motion: PhysicalObserver =
         kind === "freefall"
-          ? { kind, velocity: [0, 0, 0], properTime: 0 }
+          ? { kind, velocity: [0, 0, 0], properTime: 0, orientation: "gyroscope" }
           : kind === "custom"
             ? { kind, velocity: [u[1] / u[0], u[2] / u[0], u[3] / u[0]] }
             : { kind };
@@ -113,6 +122,27 @@ export function bindControls(
     ({ view }) => view.scene.observer.chart,
     ({ view: { scene } }, chart) => {
       return { type: "scene", value: { ...scene, observer: { ...scene.observer, chart } } };
+    },
+  );
+  select(
+    "orientation",
+    ["gyroscope", "local"] as const,
+    ({ view }) => {
+      const { motion } = view.scene.observer;
+      return motion.kind === "freefall" ? motion.orientation : "gyroscope";
+    },
+    ({ view: { scene } }, orientation) => {
+      const { motion } = scene.observer;
+      return {
+        type: "scene",
+        value: {
+          ...scene,
+          observer: {
+            ...scene.observer,
+            motion: motion.kind === "freefall" ? { ...motion, orientation } : motion,
+          },
+        },
+      };
     },
   );
   const velocityGroup = element(root, "#observer-velocity", HTMLDivElement);
@@ -163,7 +193,7 @@ export function bindControls(
     clockGroup.hidden = motion.kind !== "freefall";
     velocityHint.textContent =
       motion.kind === "freefall"
-        ? "Launch velocity in the local regular frame, in units c. Proper time advances a neutral geodesic; the camera stays aligned with its reconstructed rest frame."
+        ? "Enter velocity in units of c in the regular frame at launch. A gyroscope carries the camera axes along the path. The local rest frame sets them at arrival."
         : "d(X,Y,Z)/dT in the selected Cartesian Kerr–Schild chart. The complete velocity must be future timelike.";
   });
   range(
@@ -183,13 +213,11 @@ export function bindControls(
         },
       };
     },
-    (value) => `${value.toFixed(2)} M`,
   );
   const observerRange = (
     id: string,
     read: (observer: Observer) => number,
     write: (value: number) => Partial<Observer>,
-    format: (value: number) => string,
   ) =>
     range(
       id,
@@ -198,70 +226,82 @@ export function bindControls(
         type: "scene",
         value: { ...view.scene, observer: { ...view.scene.observer, ...write(value) } },
       }),
-      format,
     );
   observerRange(
-    "inclination",
-    (observer) => degrees(observer.inclination),
-    (value) => ({ inclination: radians(value) }),
-    (value) => `${value.toFixed(1)}°`,
-  );
-  observerRange(
     "distance",
-    (observer) => observer.radius,
+    (o) => o.radius,
     (radius) => ({ radius }),
-    (value) => `${value.toFixed(1)} rɢ`,
   );
-  observerRange(
-    "fov",
-    (observer) => degrees(observer.fieldOfView),
-    (value) => ({ fieldOfView: radians(value) }),
-    (value) => `${value.toFixed(0)}°`,
-  );
+  for (const [id, key] of [
+    ["inclination", "inclination"],
+    ["azimuth", "azimuth"],
+    ["fov", "fieldOfView"],
+  ] as const) {
+    observerRange(
+      id,
+      (observer) => degrees(observer[key]),
+      (value) => ({ [key]: radians(value) }),
+    );
+  }
   range(
-    "white-balance",
-    ({ view }) => view.whiteBalance,
-    (_, value) => ({ type: "white-balance", value }),
-    (value) => `${value.toLocaleString("en")} K`,
+    "mass",
+    ({ view }) => view.scene.massSolar,
+    ({ view }, massSolar) => ({ type: "scene", value: { ...view.scene, massSolar } }),
   );
-  for (const { id, key, format } of [
-    {
-      id: "disk-temperature",
-      key: "diskTemperature",
-      format: (value: number) => `${Math.round(value).toLocaleString("en")} K`,
+  select(
+    "disk-mode",
+    ["prescribed", "steady"],
+    ({ view }) => (view.scene.disk.accretionRate === null ? "prescribed" : "steady"),
+    ({ view: { scene, appearance } }, mode) => {
+      const accretionRate =
+        mode === "steady"
+          ? matchingAccretionRate(scene.prepared.disk, scene.massSolar, appearance.diskTemperature)
+          : null;
+      return { type: "scene", value: { ...scene, disk: { ...scene.disk, accretionRate } } };
     },
-    {
-      id: "disk-structure",
-      key: "diskStructure",
-      format: (value: number) => `${Math.round(value * 100)}%`,
-    },
-    {
-      id: "disk-thickness",
-      key: "diskThickness",
-      format: (value: number) =>
-        value === 0 ? "Equatorial surface" : `${(value * 100).toFixed(1)}% peak H/r`,
-    },
-    {
-      id: "disk-optical-depth",
-      key: "diskOpticalDepth",
-      format: (value: number) => value.toFixed(1),
-    },
-    {
-      id: "other-universes",
-      key: "otherUniverses",
-      format: (value: number) => (value === 0 ? "Unilluminated" : `${Math.round(100 * value)}%`),
-    },
-    {
-      id: "sky-brightness",
-      key: "skyBrightness",
-      format: (value: number) => `${value.toFixed(2)}×`,
-    },
+  );
+  select(
+    "inner-mode",
+    ["fixed", "isco"],
+    ({ view }) => (view.scene.disk.inner === "isco" ? "isco" : "fixed"),
+    ({ view: { scene } }, mode) => ({
+      type: "scene",
+      value: {
+        ...scene,
+        disk: { ...scene.disk, inner: mode === "isco" ? "isco" : scene.prepared.disk.inner },
+      },
+    }),
+  );
+  for (const [id, key] of [
+    ["disk-inner", "inner"],
+    ["disk-outer", "outer"],
+    ["accretion-rate", "accretionRate"],
   ] as const) {
     range(
       id,
-      ({ view }) => view.appearance[key],
-      ({ view }, value) => ({ type: "appearance", value: { ...view.appearance, [key]: value } }),
-      format,
+      ({ view: { scene } }) =>
+        key === "accretionRate" ? scene.disk.accretionRate : scene.prepared.disk[key],
+      ({ view: { scene } }, value) => ({
+        type: "scene",
+        value: { ...scene, disk: { ...scene.disk, [key]: value } },
+      }),
+    );
+  }
+  for (const [id, key, scale] of [
+    ["disk-temperature", "diskTemperature", 1],
+    ["disk-structure", "diskStructure", 100],
+    ["disk-thickness", "diskThickness", 100],
+    ["disk-optical-depth", "diskOpticalDepth", 1],
+    ["other-universes", "otherUniverses", 100],
+    ["sky-brightness", "skyBrightness", 1],
+  ] as const) {
+    range(
+      id,
+      ({ view }) => view.appearance[key] * scale,
+      ({ view }, value) => ({
+        type: "appearance",
+        value: { ...view.appearance, [key]: value / scale },
+      }),
     );
   }
   select(
@@ -290,83 +330,57 @@ export function bindControls(
   sync.push(({ view }) => {
     plasmaControls.hidden = view.scene.plasma === null;
   });
-  for (const key of ["density", "frequencyGHz", "radius"] as const) {
+  for (const key of ["density", "frequencyGHz", "radius", "heating"] as const) {
     range(
       `plasma-${key}`,
-      ({ view }) => Math.log10((view.scene.plasma ?? initialPlasma)[key]),
-      ({ view }, exponent) => ({
+      ({ view }) => (view.scene.plasma ?? initialPlasma)[key],
+      ({ view: { scene } }, value) => ({
         type: "scene",
-        value: {
-          ...view.scene,
-          plasma: { ...(view.scene.plasma ?? initialPlasma), [key]: 10 ** exponent },
-        },
+        value: { ...scene, plasma: { ...(scene.plasma ?? initialPlasma), [key]: value } },
       }),
-      (value) =>
-        key === "density"
-          ? `10^${value.toFixed(1)} cm⁻³`
-          : `${(10 ** value).toFixed(1)} ${key === "radius" ? "M" : "GHz"}`,
     );
   }
-  range(
-    "plasma-heating",
-    ({ view }) => view.scene.plasma?.heating ?? 0,
-    ({ view }, heating) => ({
-      type: "scene",
-      value: { ...view.scene, plasma: { ...(view.scene.plasma ?? initialPlasma), heating } },
-    }),
-    (value) =>
-      value === 0 ? "Uniform temperature" : `Up to ${(1 + value).toFixed(1)} × 100,000 K`,
-  );
-  const jetRange = (
-    id: string,
-    read: (jet: Jet) => number,
-    write: (value: number) => Partial<Jet>,
-    format: (value: number) => string,
-  ) =>
+  for (const [id, key] of [
+    ["speed", "speed"],
+    ["opening", "openingAngle"],
+    ["energy", "gammaMin"],
+    ["density", "density"],
+    ["field", "field"],
+    ["inner", "inner"],
+    ["outer", "outer"],
+  ] as const satisfies readonly (readonly [string, keyof Jet])[]) {
     range(
-      id,
-      ({ view }) => read(view.scene.jet ?? initialJet),
-      ({ view }, value) => ({
+      `jet-${id}`,
+      ({ view }) => {
+        const value = (view.scene.jet ?? initialJet)[key];
+        return key === "openingAngle" ? degrees(value) : value;
+      },
+      ({ view: { scene } }, value) => ({
         type: "scene",
-        value: { ...view.scene, jet: { ...(view.scene.jet ?? initialJet), ...write(value) } },
+        value: {
+          ...scene,
+          jet: {
+            ...(scene.jet ?? initialJet),
+            [key]: key === "openingAngle" ? radians(value) : value,
+          },
+        },
       }),
-      format,
     );
-  jetRange(
-    "jet-energy",
-    (jet) => Math.log10(jet.gammaMin),
-    (exponent) => ({ gammaMin: 10 ** exponent }),
-    (value) => `γ ≥ ${Math.round(10 ** value).toLocaleString("en")}`,
-  );
-  jetRange(
-    "jet-speed",
-    (jet) => jet.speed,
-    (speed) => ({ speed }),
-    (value) => `${value.toFixed(2)} c`,
-  );
-  jetRange(
-    "jet-opening",
-    (jet) => degrees(jet.openingAngle),
-    (angle) => ({ openingAngle: radians(angle) }),
-    (value) => `${value.toFixed(0)}°`,
-  );
-  jetRange(
-    "jet-density",
-    (jet) => Math.log10(jet.density),
-    (exponent) => ({ density: 10 ** exponent }),
-    (value) => `10^${value.toFixed(1)} cm⁻³`,
-  );
+  }
   range(
     "exposure",
     ({ view }) => view.exposureEV,
     (_, value) => ({ type: "exposure", value }),
-    (value) => `${value > 0 ? "+" : ""}${value.toFixed(1)} EV`,
+  );
+  range(
+    "white-balance",
+    ({ view }) => view.whiteBalance,
+    (_, value) => ({ type: "white-balance", value }),
   );
   range(
     "bloom",
-    ({ view }) => view.bloom,
-    (_, value) => ({ type: "bloom", value }),
-    (value) => `${Math.round(value * 100)}%`,
+    ({ view }) => view.bloom * 100,
+    (_, value) => ({ type: "bloom", value: value / 100 }),
   );
   select(
     "display-mode",
@@ -390,11 +404,69 @@ export function bindControls(
     "analyzer-angle",
     ({ view }) => degrees(view.analyzer ?? 0),
     (_, value) => ({ type: "analyzer", value: radians(value) }),
-    (value) => `${value.toFixed(0)}°`,
   );
-  const angleControl = element(root, "#analyzer-angle-control", HTMLDivElement);
+  const text = (id: string) => element(root, `#${id}`, HTMLElement);
+  const row = (id: string) => element(root, `.quantity:has(#${id})`, HTMLDivElement);
+  const angle = row("analyzer-angle");
+  const inner = row("disk-inner");
+  const depth = row("disk-optical-depth");
+  const prescribed = text("prescribed");
+  const steady = text("steady");
+  const diskHint = text("disk-hint");
+  const steadyHint = text("steady-hint");
+  const detectorHint = text("detector-hint");
+  const sourceHint = text("source-override");
+  const endpoint = text("endpoint");
+  const controls = (selector: string) =>
+    root.querySelectorAll<HTMLInputElement | HTMLSelectElement>(selector);
+  const colors = controls(".quantity:has(#white-balance) input");
+  const photo = controls(".quantity:has(#exposure,#bloom) input");
+  const polarimetry = root.querySelectorAll<HTMLOptionElement>(
+    '#diagnostic option:is([value="polarization"],[value="angle"])',
+  );
+  const analyzer = controls("#analyzer-mode,.quantity:has(#analyzer-angle) input");
   sync.push(({ view }) => {
-    angleControl.hidden = view.analyzer === null;
+    const { prepared, disk, plasma } = view.scene;
+    const { inner: edge, outer } = prepared.disk;
+    const { point } = prepared.geometry;
+    endpoint.textContent = `Observer at r = ${decimal(point.radius)} M, θ = ${decimal(degrees(point.inclination))}° in the ${point.chart} chart.`;
+    const physical = disk.accretionRate !== null;
+    inner.hidden = disk.inner === "isco";
+    depth.hidden = view.appearance.diskThickness === 0;
+    prescribed.hidden = physical;
+    steady.hidden = !physical;
+    diskHint.textContent = `Emitting from ${decimal(edge)} to ${decimal(outer)} M. ${diskLimitText(view.scene)}`;
+    if (prepared.peakTemperature !== null) {
+      steadyHint.textContent = `Peak effective temperature ${decimal(prepared.peakTemperature, 5)} K. The smooth opaque surface has zero torque at the inner edge. Lower exposure for hot disks.`;
+    }
+    const reference = isReference(view.diagnostic);
+    sourceHint.hidden = !reference;
+    if (reference) {
+      sourceHint.textContent =
+        "This reference view omits disk, jets and plasma. Edits are kept for the image.";
+    }
+    const photograph = isPhotographic(view.diagnostic);
+    const radio = view.diagnostic === "image" && plasma !== null;
+    for (const input of colors) {
+      input.disabled = !photograph || radio;
+    }
+    for (const input of photo) {
+      input.disabled = !photograph;
+    }
+    for (const input of analyzer) {
+      input.disabled = view.diagnostic !== "image" || radio;
+    }
+    for (const option of polarimetry) {
+      option.disabled = plasma !== null;
+    }
+    angle.hidden = view.analyzer === null;
+    detectorHint.textContent = !photograph
+      ? "Diagnostic maps use their own scale. Return to Image for exposure and analyzer controls."
+      : radio
+        ? "Radio bypasses white balance and the analyzer. Polarization maps require vacuum."
+        : reference
+          ? "The vacuum reference shows unpolarized sky light only."
+          : "Exposure and analyzer changes reuse the accumulated Stokes image.";
   });
   select(
     "exploration-resolution",

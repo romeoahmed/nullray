@@ -1,7 +1,8 @@
-import type { Spacetime } from "../../src/physics/spacetime.ts";
+import type { Spacetime } from "../../src/physics/geometry.ts";
 
 /** Future Killing data and separated launch velocities supplied to the independent metric oracle. */
-interface ReferencePhoton {
+interface ReferenceMomentum {
+  readonly massSquared?: number;
   readonly energy: number;
   readonly angularMomentum: number;
   readonly radialVelocity: number;
@@ -48,6 +49,7 @@ function hamiltonian(
   energy: number,
   l: number,
   state: ReferenceState,
+  massSquared: number,
   plasma?: RefractiveProfile,
 ) {
   const a = space.spin;
@@ -68,6 +70,7 @@ function hamiltonian(
   const ipp = mul(tt, invDet);
   const irr = mul(delta, invSigma);
   const terms = [
+    constant(massSquared),
     scale(itt, energy ** 2),
     scale(itp, -2 * energy * l),
     scale(ipp, l * l),
@@ -204,7 +207,7 @@ function offset(y: ReferenceState, d: ReferenceState, h: number): ReferenceState
  */
 export function referenceGeodesic(
   space: Spacetime,
-  photon: ReferencePhoton,
+  momentum: ReferenceMomentum,
   r: number,
   theta: number,
   end: number,
@@ -235,12 +238,19 @@ export function referenceGeodesic(
     theta,
     0,
     0,
-    photon.radialVelocity / delta,
-    photon.polarVelocity,
+    momentum.radialVelocity / delta,
+    momentum.polarVelocity,
     ...polarization,
   ];
   const derivative = (y: ReferenceState) =>
-    hamiltonian(space, photon.energy, photon.angularMomentum, y, plasma).derivative;
+    hamiltonian(
+      space,
+      momentum.energy,
+      momentum.angularMomentum,
+      y,
+      momentum.massSquared ?? 0,
+      plasma,
+    ).derivative;
   const step = (y: ReferenceState, h: number): ReferenceState => {
     const k1 = derivative(y);
     const k2 = derivative(offset(y, k1, h / 2));
@@ -272,7 +282,14 @@ export function referenceGeodesic(
       time += h;
       maxResidual = Math.max(
         maxResidual,
-        hamiltonian(space, photon.energy, photon.angularMomentum, state, plasma).residual,
+        hamiltonian(
+          space,
+          momentum.energy,
+          momentum.angularMomentum,
+          state,
+          momentum.massSquared ?? 0,
+          plasma,
+        ).residual,
       );
     }
     h *= error === 0 ? 2 : Math.min(2, Math.max(0.1, 0.9 * error ** -0.2));

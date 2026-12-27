@@ -1,24 +1,21 @@
-import { blackbodyWhiteBalance } from "../physics/radiation.ts";
 import type { RayPath } from "../physics/ray-path.ts";
-import type { Vec3 } from "../physics/vector.ts";
-import type { SourceAppearance } from "../scene/appearance.ts";
-import type { Presentation } from "../scene/presentation.ts";
+import { isPolarimetric } from "../scene/presentation.ts";
 import type { Scene } from "../scene/scene.ts";
-import { compileShader, requestDevice, watchDevice } from "./device.ts";
-import { createAccumulationFactory } from "./imaging/accumulation.ts";
+import { deviceProfile, requestDevice, watchDevice } from "./device.ts";
+import type { DeviceProfile } from "./device.ts";
+import { createAccumulation } from "./imaging/accumulation.ts";
 import { createBloom } from "./imaging/bloom.ts";
 import type { Coverage } from "./imaging/coverage.ts";
-import { createPhotoExporter } from "./imaging/photograph.ts";
+import { detectorFrame, planFrame } from "./imaging/plan.ts";
+import type { DetectorFrame, RenderSettings } from "./imaging/plan.ts";
 import { createPolarimeter } from "./imaging/polarimeter.ts";
-import { sampleCounts, sampleOffset } from "./imaging/sampling.ts";
-import type { SamplingMode } from "./imaging/sampling.ts";
+import { createPresentation } from "./imaging/presentation.ts";
+import { sampleCounts, sampleBatch } from "./imaging/sampling.ts";
+import type { SampleBatch } from "./imaging/sampling.ts";
+import { detectorTiles, tileSide } from "./imaging/tiles.ts";
+import type { DetectorTile } from "./imaging/tiles.ts";
 import { createOptics } from "./optics/engine.ts";
-import type { OpticalImage } from "./optics/engine.ts";
-import fullscreen from "./wgsl/imaging/fullscreen.wgsl?raw";
-import presentSource from "./wgsl/passes/present.wgsl?raw";
-
-const opticalView = (value: Presentation["diagnostic"]) =>
-  value === "polarization" || value === "angle" ? "image" : value;
+import type { Optics } from "./optics/engine.ts";
 
 /**
  * Device/canvas owner for serial optical, detector, and presentation work.
@@ -28,18 +25,12 @@ const opticalView = (value: Presentation["diagnostic"]) =>
  * must settle before replacing resources used by inspection or readback.
  */
 export interface Renderer {
+  /** Await the requested specialization outside the timed submission. */
+  readonly prepare: Optics["prepare"];
   /** Inspect the last optical frame while the worker holds its submission lock. */
   inspect(point?: readonly [number, number]): Promise<RayPath>;
-  /** First uncaptured GPU error or device loss; resolves with an error, never rejects. */
-  readonly failure: Promise<Error>;
-  /**
-   * Record nonnegative integer device-pixel dimensions; zero suspends rendering.
-   *
-   * @remarks
-   * A uniform reduction enforces the device texture limit. Raster allocation
-   * occurs on the next render.
-   */
-  resize(width: number, height: number): void;
+  /** Serializable capabilities of the device executing this renderer. */
+  readonly profile: DeviceProfile;
   /** Resolve after submitted GPU work completes, allowing bounded frame scheduling. */
   finished(): Promise<void>;
   /**
@@ -58,260 +49,146 @@ export interface Renderer {
    * contains 8-bit display pixels, not HDR radiance or coverage metadata.
    */
   exportPNG(): Promise<Blob>;
-  /** Submit one frame and return its current sample count; unchanged completed images reuse their history. */
-  render(scene: Scene, settings: RenderSettings): number;
+  /** Submit one tile. Return the completed samples per pixel or the fraction of rays traced in an incomplete image. */
+  render(scene: Scene, settings: RenderSettings): number | { readonly fraction: number };
   /** Release the device and canvas context; safe to call repeatedly. */
   dispose(): void;
-}
-
-/** Optical/source controls and display choices for one submitted frame. */
-export interface RenderSettings {
-  readonly appearance: SourceAppearance;
-  readonly presentation: Presentation;
-  /** Scale per raster axis in (0, 1]; Photograph overrides it with native pixels. */
-  readonly resolutionScale: number;
-  readonly hdr: boolean;
-  /** Observer epoch in geometric time units; navigation does not advance this clock. */
-  readonly time: number;
-  readonly sampling: SamplingMode;
 }
 
 /**
  * Acquire a device and own an OffscreenCanvas rendering context.
  *
  * @param canvas - Transferred canvas whose previous renderer has already been disposed.
+ * @param signal - Cancels initialization and any unfinished catalogue download.
+ * @param onFailure - Report device loss or uncaptured GPU errors, including during startup.
  * @returns The renderer owner; initialization failure rejects and releases acquired resources. Dispose the owner when the worker replaces it.
  */
-export async function createRenderer(canvas: OffscreenCanvas): Promise<Renderer> {
+export async function createRenderer(
+  canvas: OffscreenCanvas,
+  signal: AbortSignal,
+  onFailure: (error: Error) => void,
+): Promise<Renderer> {
   const device = await requestDevice();
   using owned = new DisposableStack();
   owned.defer(() => device.destroy());
+  signal.throwIfAborted();
   const health = owned.use(watchDevice(device));
-  const context = canvas.getContext("webgpu");
-  if (!context) {
-    throw new Error("Unable to create a WebGPU canvas.");
-  }
-  owned.defer(() => context.unconfigure());
-  const format = "rgba16float";
-  const displayModule = await compileShader(
-    device,
-    `${fullscreen}\n${presentSource}`,
-    "presentation",
+  void health.failure.then(onFailure);
+  const profile = deviceProfile(device);
+  const presentation = owned.adopt(await createPresentation(device, canvas), (value) =>
+    value.dispose(),
   );
-  const display = await device.createRenderPipelineAsync({
-    layout: "auto",
-    vertex: { module: displayModule, entryPoint: "vertex" },
-    fragment: { module: displayModule, entryPoint: "fragment", targets: [{ format }] },
-  });
-  const bloomFilter = owned.adopt(await createBloom(device), (value) => value.dispose());
-  const exportPhoto = await createPhotoExporter(device, displayModule);
-  const optics = owned.adopt(await createOptics(device), (value) => value.dispose());
-  const createHistory = await createAccumulationFactory(device);
-  const accumulation = owned.adopt(createHistory(), (value) => value.dispose());
-  const qAccumulation = owned.adopt(createHistory(), (value) => value.dispose());
-  const uAccumulation = owned.adopt(createHistory(), (value) => value.dispose());
+  const bloomFilter = owned.adopt(await createBloom(device), (value) => value.clear());
+  const optics = owned.adopt(
+    await createOptics(device, { compilation: "progressive", signal }),
+    (value) => value.dispose(),
+  );
+  const accumulation = owned.adopt(await createAccumulation(device), (value) => value.dispose());
   const polarimeter = owned.adopt(await createPolarimeter(device), (value) => value.dispose());
-  const displayUniform = owned.adopt(
-    device.createBuffer({
-      label: "display",
-      size: 32,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    }),
-    (buffer) => buffer.destroy(),
-  );
-  const sampler = device.createSampler({ magFilter: "linear", minFilter: "linear" });
-  const displayFrame = new Float32Array(8);
-  let calibration: Vec3 = [1, 1, 1];
-  let calibratedTemperature: number | undefined;
-  let width = 0;
-  let height = 0;
-  let requestedWidth = 0;
-  let requestedHeight = 0;
-  let outputHDR: boolean | undefined;
-  let previous:
-    | {
-        readonly scene: Scene;
-        readonly appearance: SourceAppearance;
-        readonly time: number;
-        readonly exposureEV: number;
-        readonly whiteBalance: number | undefined;
-        readonly bloom: number;
-        readonly sampling: SamplingMode;
-        readonly view: Presentation["diagnostic"];
-        readonly analyzer: number | null;
-      }
-    | undefined;
+  let previous: DetectorFrame | undefined;
   let scattered: GPUTexture | undefined;
   let samples = 0;
   let coverage: Promise<Coverage> | undefined;
   let displayed: GPUTexture | undefined;
-  let boundDisplay: GPUTexture | undefined;
-  let boundBloom: GPUTexture | undefined;
-  let displayBindings: GPUBindGroup | undefined;
-  let stokes: Pick<OpticalImage, "radiance" | "q" | "u"> | undefined;
+  let stokes: GPUTexture | undefined;
+  let tiles: readonly DetectorTile[] = [];
+  let tileIndex = 0;
+  let batch: SampleBatch;
+  let traced = 0;
   const lifetime = owned.move();
   return {
+    prepare: optics.prepare,
     inspect(point) {
       return optics.inspect(point);
     },
-    failure: health.failure,
     finished() {
       return device.queue.onSubmittedWorkDone();
     },
     coverage() {
-      if (!previous || previous.sampling === "live") {
+      if (!previous || previous.sampling === "live" || tileIndex > 0) {
         throw new Error("No refined image is available.");
       }
       coverage ??= accumulation.coverage();
       return coverage;
     },
     exportPNG() {
-      if (!displayed || previous?.sampling !== "photograph" || samples !== 64) {
+      if (
+        !displayed ||
+        previous?.sampling !== "photograph" ||
+        samples !== sampleCounts.photograph
+      ) {
         throw new Error("Refine a still image before exporting it.");
       }
-      return exportPhoto(displayed, scattered ?? displayed, previous);
+      return presentation.exportPNG(displayed, scattered ?? displayed, previous);
     },
-    resize(pixelWidth, pixelHeight) {
-      const scale = Math.min(
-        1,
-        device.limits.maxTextureDimension2D / Math.max(1, pixelWidth, pixelHeight),
-      );
-      requestedWidth = Math.floor(pixelWidth * scale);
-      requestedHeight = Math.floor(pixelHeight * scale);
-    },
-    render(scene, { appearance, presentation, resolutionScale, hdr, time, sampling }) {
-      const { exposureEV, whiteBalance, bloom, analyzer, diagnostic: view } = presentation;
-      if (lifetime.disposed || requestedWidth === 0 || requestedHeight === 0) {
-        return 0;
+    profile,
+    render(scene, settings) {
+      const next = detectorFrame(scene, settings, device.limits.maxTextureDimension2D);
+      const plan = planFrame(previous, next, samples);
+      if (plan === "skip") {
+        return samples;
       }
-      const strength = view === "image" ? bloom : 0;
-      const temperature = view === "image" && !scene.plasma ? whiteBalance : undefined;
-      if (temperature !== calibratedTemperature) {
-        calibration = temperature === undefined ? [1, 1, 1] : blackbodyWhiteBalance(temperature);
-        calibratedTemperature = temperature;
-      }
-      if (outputHDR !== hdr) {
-        context.configure({
-          device,
-          format,
-          colorSpace: "display-p3",
-          toneMapping: { mode: hdr ? "extended" : "standard" },
-          alphaMode: "opaque",
-        });
-        if (context.getConfiguration()?.toneMapping?.mode !== (hdr ? "extended" : "standard")) {
-          throw new Error("This browser does not support the requested display mode.");
-        }
-        outputHDR = hdr;
-      }
-      const scale = sampling === "photograph" ? 1 : resolutionScale;
-      const nextWidth = Math.max(1, Math.floor(requestedWidth * scale));
-      const nextHeight = Math.max(1, Math.floor(requestedHeight * scale));
-      const resized = width !== nextWidth || height !== nextHeight;
-      if (resized) {
-        width = nextWidth;
-        height = nextHeight;
-        canvas.width = width;
-        canvas.height = height;
-      }
-      displayFrame.set([
-        2 ** exposureEV,
-        hdr ? 4 : 1,
-        strength,
-        view === "image" ? 0 : 1,
-        ...calibration,
-        view === "image" && !scene.plasma ? 1 : 0,
-      ]);
-      device.queue.writeBuffer(displayUniform, 0, displayFrame);
-      const encoder = device.createCommandEncoder();
-      const invalidated =
-        resized ||
-        previous?.scene !== scene ||
-        previous.appearance !== appearance ||
-        previous.time !== time ||
-        previous.sampling !== sampling ||
-        opticalView(previous.view) !== opticalView(view);
-      if (invalidated) {
-        samples = 0;
-        coverage = undefined;
-      }
-      const newSample = invalidated || samples < sampleCounts[sampling];
-      if (newSample) {
-        coverage = undefined;
-        const image = optics.encode(encoder, scene, width, height, {
-          time,
-          view: opticalView(view),
-          appearance,
-          jitter: sampleOffset(sampling, samples),
-        });
-        stokes =
-          sampling !== "live"
-            ? {
-                radiance: accumulation.encode(encoder, image.radiance, samples),
-                q: qAccumulation.encode(encoder, image.q, samples),
-                u: uAccumulation.encode(encoder, image.u, samples),
-              }
-            : image;
-        samples++;
+      if (!next.bloom && previous?.bloom) {
+        bloomFilter.clear();
         scattered = undefined;
       }
-      const detectorChanged = previous?.analyzer !== analyzer || previous.view !== view;
-      if (stokes && (newSample || detectorChanged)) {
+      const { width, height, sampling, time, view, appearance, opticalView } = next;
+      if (plan === "restart") {
+        samples = 0;
+        tileIndex = 0;
+        if (sampling === "live" && previous?.sampling !== "live") {
+          accumulation.clear();
+        }
+        traced = 0;
+      }
+      const encoder = device.createCommandEncoder();
+      if (plan === "restart" || plan === "sample") {
+        coverage = undefined;
+        if (tileIndex === 0) {
+          batch = sampleBatch(sampling, samples);
+          tiles = sampling === "live" ? [] : detectorTiles(width, height, tileSide / batch.side);
+        }
+        const tile = tiles[tileIndex];
+        const frame = { time, view: opticalView, appearance };
+        const count = batch.side ** 2;
+        if (tile) {
+          const { stokes: sample } = optics.encode(encoder, scene, width, height, {
+            ...frame,
+            tile,
+            batch,
+          });
+          stokes = accumulation.encode(encoder, sample, batch, tile);
+          traced += tile.width * tile.height * count;
+          if (++tileIndex < tiles.length) {
+            // Keep the last complete canvas visible until all cores are ready.
+            device.queue.submit([encoder.finish()]);
+            previous = next;
+            return { fraction: traced / (width * height * sampleCounts[sampling]) };
+          }
+        } else {
+          stokes = optics.encodeLive(encoder, scene, width, height, frame);
+        }
+        tileIndex = 0;
+        samples += count;
+      }
+      if (stokes && plan !== "present") {
         displayed = polarimeter.encode(
           encoder,
           stokes,
-          view === "image" ? analyzer : null,
-          view === "polarization" || view === "angle" ? view : "image",
+          next.analyzer,
+          isPolarimetric(view) ? view : "image",
         );
-      }
-      if (detectorChanged) {
         scattered = undefined;
-      }
-      if (displayed && strength > 0 && !scattered) {
-        scattered = bloomFilter.encode(encoder, displayed);
       }
       if (!displayed) {
         throw new Error("No radiance is available for presentation.");
       }
-      const bloomImage = scattered ?? displayed;
-      if (!displayBindings || boundDisplay !== displayed || boundBloom !== bloomImage) {
-        displayBindings = device.createBindGroup({
-          layout: display.getBindGroupLayout(0),
-          entries: [
-            { binding: 0, resource: displayed.createView() },
-            { binding: 1, resource: sampler },
-            { binding: 2, resource: { buffer: displayUniform } },
-            { binding: 3, resource: bloomImage.createView() },
-          ],
-        });
-        boundDisplay = displayed;
-        boundBloom = bloomImage;
+      if (next.bloom > 0) {
+        scattered ??= bloomFilter.encode(encoder, displayed);
       }
-      const displayPass = encoder.beginRenderPass({
-        colorAttachments: [
-          {
-            view: context.getCurrentTexture().createView(),
-            loadOp: "clear",
-            storeOp: "store",
-            clearValue: [0, 0, 0, 1],
-          },
-        ],
-      });
-      displayPass.setPipeline(display);
-      displayPass.setBindGroup(0, displayBindings);
-      displayPass.draw(3);
-      displayPass.end();
+      presentation.encode(encoder, displayed, scattered ?? displayed, next);
       device.queue.submit([encoder.finish()]);
-      previous = {
-        scene,
-        appearance,
-        time,
-        exposureEV,
-        whiteBalance: temperature,
-        bloom: strength,
-        sampling,
-        view,
-        analyzer,
-      };
+      previous = next;
       return samples;
     },
     dispose() {

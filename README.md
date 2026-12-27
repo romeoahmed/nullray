@@ -1,76 +1,45 @@
-<p align="center">
-  <img src="public/favicon.svg" width="72" height="72" alt="Nullray icon" />
-</p>
-
 # Nullray
 
-**Follow light around a rotating black hole.**
+Trace light through Kerr–Newman spacetime in your browser. Inspect individual rays, compare two geometries or save a photograph with the settings that produced it. Nullray is an unreleased prototype built with TypeScript and native WebGPU.
 
-A browser observatory built with TypeScript and native WebGPU. Trace light through Kerr–Newman spacetime, explore the observer's view, and make photographs of lensed accretion disks and relativistic jets.
+![A warm disk crosses the dark center. Light from its far side forms arcs above and below the disk.](docs/media/classic-disk.png)
 
-[Get started](#get-started) · [Documentation](docs/README.md) · [Physical scope](docs/validation/coverage.md) · [MIT license](LICENSE)
-
-![A warm accretion disk and its curved images around a dark black-hole silhouette, rendered by Nullray.](docs/media/classic-disk.png)
-
-_Classic disk — 2560 × 1440, 64 samples per pixel, exported directly from Nullray._
-
-<details>
-<summary>Blue accretion flow</summary>
-
-![A blue accretion flow with bipolar jets against a lensed star field, rendered by Nullray.](docs/media/blue-accretion-flow.png)
-
-_Blue accretion flow — 2560 × 1440, 64 samples per pixel. Both photographs use the built-in presets at a fixed epoch and SDR Display P3 output._
-
-</details>
-
-## What it does
-
-- **Lensing and frequency shifts.** Light is traced backward through Kerr–Newman spacetime to a thermal disk, synchrotron jets and a catalogue sky, with Doppler and gravitational shifts applied once.
-- **Physical observers.** Choose static, zero-angular-momentum, freely falling or custom-velocity observers. Moving the camera never changes the observer's velocity.
-- **The extended geometry.** Place the observer between horizons, at negative radius or beside a naked singularity, and inspect where any ray ends.
-- **Polarization and plasma.** View vacuum linear polarization, or a single-frequency preview of refraction in cold plasma.
-- **Photographs and links.** Pause to settle the image, export a 64-sample PNG, or share the scene as a link.
-
-Nullray is an optical prototype. Matter is prescribed, not fluid-simulated, and the spacetime does not react to it. Complete maximal-extension coverage and critical-image accuracy remain open; the [coverage ledger](docs/validation/coverage.md) lists what is implemented and what is not verified.
+[Classic disk](docs/media/classic-disk.png) · [Settings and sample report (JSON)](docs/media/classic-disk.json) · 4K (3840 × 2160) · 64 samples per pixel · SDR Display P3
 
 ## Get started
 
-You need **Node.js 26+**, **pnpm** and a recent browser with WebGPU. The renderer requires subgroups, texture formats tier 2 and WGSL read-write storage textures; see the [browser baseline](docs/engineering/development.md#native-browser-baseline).
+Use Node.js 26+, pnpm and a browser with [the required WebGPU features](docs/engineering/development.md#native-browser-baseline). From a local checkout, run
 
 ```sh
-git clone https://github.com/romeoahmed/nullray.git
-cd nullray
 pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-Open the URL Vite prints, then pick a preset under **Views**.
+Open the URL printed by Vite. Choose **Views → Classic disk** and then **Inspect**. Compare the center ray with one from the bright upper arc. The two rays end in different places, yet both collect light from the disk.
 
-| Input                | Action                                 |
-| -------------------- | -------------------------------------- |
-| Drag / arrow keys    | Orbit, or turn the camera in free mode |
-| Scroll, pinch, + / − | Approach or retreat                    |
-| W A S D, Q / E       | Move in free mode                      |
-| Space                | Play or pause                          |
-| H                    | Hide or show the controls              |
-| R                    | Reset the view                         |
+[Follow a ray and save a photograph](docs/first-observation.md) · [Controls](docs/design/experience.md) · [Model and limits](docs/validation/coverage.md)
 
-Playback uses native device pixels; lower scales and **Auto** are optional. Pausing settles to 16 samples per pixel, and **Photograph** always renders 64 samples at native resolution.
+<details>
+<summary>See a hotter disk with two jets</summary>
+
+![A blue accretion flow and two narrow jets against a gravitationally lensed star field.](docs/media/blue-accretion-flow.png)
+
+[Blue accretion flow](docs/media/blue-accretion-flow.png) · [Settings and sample report (JSON)](docs/media/blue-accretion-flow.json) · 4K (3840 × 2160) · 64 samples per pixel · SDR Display P3
+
+</details>
+
+To revisit either photograph, save its JSON file and choose **Views → Open photograph**. Nullray restores the scene and time, then traces a fresh image at the current size.
+
+## What the image means
+
+The observer's position and velocity affect which light arrives and at what frequency. A bright arc can be another image of the disk. Its outline alone cannot locate the event horizon. Try **Views → Capture boundary** to compare a vacuum capture mask with a [critical curve](docs/physics/spacetime.md#vacuum-critical-curve) computed from photon orbits.
+
+Each scene uses a fixed geometry and prescribed matter distributions. You can explore other spacetime regions, linear polarization in vacuum and refraction at a single radio frequency. [Coverage](docs/validation/coverage.md) describes which predictions have independent checks and where the calculation can fail.
 
 ## Development
 
-```sh
-pnpm build       # Static checks and production bundle
-pnpm test        # CPU tests and physical references
-pnpm test:gpu    # GPU checks in Chromium
-pnpm test:ui     # Interaction and worker lifetime
-```
+Run `pnpm build` for static checks and a production build. Use `pnpm test:cpu` for CPU tests alone. The full suite (`pnpm test`) requires Chromium and a WebGPU adapter. See [development](docs/engineering/development.md) for all commands and the [validation matrix](docs/validation/methods.md#checks-by-change-type) for targeted checks.
 
-| Read                                             | For                                      |
-| ------------------------------------------------ | ---------------------------------------- |
-| [Development](docs/engineering/development.md)   | All commands, configuration, conventions |
-| [Architecture](docs/engineering/architecture.md) | Code ownership and runtime contracts     |
-| [Physics](docs/physics/spacetime.md)             | Conventions and equations                |
-| [Validation](docs/validation/methods.md)         | How results are checked                  |
+When reporting a problem, include a view link, browser, GPU, steps and expected result. For a photograph, attach the PNG and JSON together.
 
-A useful bug report includes a shared view link, the browser and GPU, and the steps to reproduce.
+[Documentation](docs/README.md) · [Architecture](docs/engineering/architecture.md) · [MIT license](LICENSE) · [Credits and licenses for images, data, fonts, icons and shaders](NOTICE.md)

@@ -1,158 +1,126 @@
 import { compileShader } from "../device.ts";
-import fullscreen from "../wgsl/imaging/fullscreen.wgsl?raw";
 import source from "../wgsl/passes/bloom.wgsl?raw";
 
 /**
  * Create a glare pyramid with normalized kernels and equal weight per spatial octave.
  *
  * @remarks
- * Borrows the device and owns size-dependent targets/uniforms. Constant images
- * are preserved within rounding; clamped edges do not guarantee total image-flux conservation.
+ * Borrows the device and owns the f32 downsampled and blended levels.
+ * The coarsest level is shared. Clamped edges preserve constant light
+ * within rounding but do not guarantee full-image flux conservation.
  */
 export async function createBloom(device: GPUDevice) {
-  const module = await compileShader(device, `${fullscreen}\n${source}`, "bloom");
-  const pipeline = (entryPoint: string) =>
-    device.createRenderPipelineAsync({
-      layout: "auto",
-      vertex: { module, entryPoint: "vertex" },
-      fragment: { module, entryPoint, targets: [{ format: "rgba16float" }] },
-    });
-  const [downsample, upsample] = await Promise.all([pipeline("downsample"), pipeline("upsample")]);
-  const sampler = device.createSampler({ minFilter: "linear", magFilter: "linear" });
-  const lifetime = new DisposableStack();
-  type Level = {
-    readonly down: GPUTexture;
+  const module = await compileShader(device, source, "bloom");
+  const pipeline = await device.createComputePipelineAsync({ layout: "auto", compute: { module } });
+  const layout = pipeline.getBindGroupLayout(0);
+  interface Level {
+    readonly texture: GPUTexture;
+    readonly weight: GPUBuffer;
     readonly up: GPUTexture;
-    readonly blend: GPUBuffer;
-  };
-  let target:
-    | {
-        readonly width: number;
-        readonly height: number;
-        readonly levels: readonly Level[];
-        readonly resources: DisposableStack;
-      }
-    | undefined;
-  lifetime.defer(() => target?.resources.dispose());
+  }
 
-  function createTarget(width: number, height: number) {
+  function prepare(input: GPUTexture, level: Level, texture: GPUTexture) {
+    const { weight } = level;
+    const prior = texture === level.texture ? input : level.texture;
+    const group = device.createBindGroup({
+      layout,
+      entries: [
+        { binding: 0, resource: input.createView({ dimension: "2d" }) },
+        { binding: 1, resource: texture.createView() },
+        { binding: 2, resource: { buffer: weight } },
+        { binding: 3, resource: prior.createView({ dimension: "2d" }) },
+      ],
+    });
+    return { group, columns: Math.ceil(texture.width / 8), rows: Math.ceil(texture.height / 8) };
+  }
+
+  function pyramid(width: number, height: number) {
     using resources = new DisposableStack();
-    const texture = (w: number, h: number) =>
-      resources.adopt(
-        device.createTexture({
-          label: "bloom radiance",
-          size: [w, h],
-          format: "rgba16float",
-          usage:
-            GPUTextureUsage.TEXTURE_BINDING |
-            GPUTextureUsage.RENDER_ATTACHMENT |
-            GPUTextureUsage.COPY_SRC,
-        }),
-        (value) => value.destroy(),
-      );
     const levels: Level[] = [];
-    // A fractional last octave changes the halo continuously as the viewport is resized.
+    // A fractional last octave changes the halo continuously during a resize.
     const span = Math.max(1, Math.log2(height * 0.08));
-    let w = width;
-    let h = height;
-    for (let level = 0; level < Math.ceil(span); level++) {
+    let w = width,
+      h = height;
+    for (let i = 0; i < Math.ceil(span); i++) {
       w = Math.max(1, Math.ceil(w / 2));
       h = Math.max(1, Math.ceil(h / 2));
-      const blend = resources.adopt(
+      const allocate = () =>
+        resources.adopt(
+          device.createTexture({
+            label: "bloom radiance",
+            size: [w, h],
+            format: "rgba32float",
+            usage:
+              GPUTextureUsage.TEXTURE_BINDING |
+              GPUTextureUsage.STORAGE_BINDING |
+              GPUTextureUsage.COPY_SRC,
+          }),
+          (v) => v.destroy(),
+        );
+      const weight = resources.adopt(
         device.createBuffer({
-          label: "bloom scale weight",
-          size: 16,
+          label: "bloom detail weight",
+          size: 4,
           usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
         }),
-        (value) => value.destroy(),
+        (v) => v.destroy(),
       );
-      device.queue.writeBuffer(
-        blend,
-        0,
-        new Float32Array([Math.min(1, 1 / (span - level)), 0, 0, 0]),
-      );
-      levels.push({ down: texture(w, h), up: texture(w, h), blend });
+      device.queue.writeBuffer(weight, 0, new Float32Array([Math.min(1, 1 / (span - i))]));
+      const texture = allocate();
+      const up = i + 1 === Math.ceil(span) || (w === 1 && h === 1) ? texture : allocate();
+      levels.push({ texture, weight, up });
       if (w === 1 && h === 1) {
         break;
       }
     }
     return { width, height, levels, resources: resources.move() };
   }
-  function preparePass(
-    input: GPUTexture,
-    output: GPUTexture,
-    detail?: Pick<Level, "down" | "blend">,
-  ) {
-    const selected = detail ? upsample : downsample;
-    const entries: GPUBindGroupEntry[] = [
-      { binding: 0, resource: input.createView() },
-      { binding: 1, resource: sampler },
-    ];
-    if (detail) {
-      entries.push(
-        { binding: 2, resource: detail.down.createView() },
-        { binding: 3, resource: { buffer: detail.blend } },
-      );
+
+  function bind(radiance: GPUTexture, levels: readonly Level[]) {
+    let image = radiance;
+    const passes = [];
+    for (const level of levels) {
+      passes.push(prepare(image, level, level.texture));
+      image = level.texture;
     }
-    return {
-      pipeline: selected,
-      bindings: device.createBindGroup({ layout: selected.getBindGroupLayout(0), entries }),
-      output: output.createView(),
-    };
+    for (const level of levels.toReversed().slice(1)) {
+      passes.push(prepare(image, level, level.up));
+      image = level.up;
+    }
+    return { radiance, passes, output: image };
   }
-  let input: GPUTexture | undefined;
-  let output: GPUTexture | undefined;
-  let passes: ReturnType<typeof preparePass>[] = [];
+
+  let target: ReturnType<typeof pyramid> | undefined;
+  let bindings: ReturnType<typeof bind> | undefined;
+  function clear() {
+    target?.resources.dispose();
+    target = undefined;
+    bindings = undefined;
+  }
+
   return {
     /**
-     * Encode filtering of a borrowed radiance texture without submitting.
-     *
-     * @returns Borrowed output, overwritten by subsequent encodes and destroyed on
-     * resize/disposal. Keep inputs alive until submitted work completes.
+     * Encode filtering of borrowed radiance. Submit before the next encode.
+     * The returned texture belongs to the pyramid and expires on resize or clear.
      */
     encode(encoder: GPUCommandEncoder, radiance: GPUTexture): GPUTexture {
       if (target?.width !== radiance.width || target.height !== radiance.height) {
-        const next = createTarget(radiance.width, radiance.height);
-        target?.resources.dispose();
-        target = next;
-        input = undefined;
+        clear();
+        target = pyramid(radiance.width, radiance.height);
       }
-      const { levels } = target;
-      if (input !== radiance) {
-        passes = [];
-        let result = radiance;
-        for (const { down } of levels) {
-          passes.push(preparePass(result, down));
-          result = down;
-        }
-        for (let index = levels.length - 2; index >= 0; index--) {
-          const level = levels[index];
-          if (level) {
-            passes.push(preparePass(result, level.up, level));
-            result = level.up;
-          }
-        }
-        input = radiance;
-        output = result;
+      if (bindings?.radiance !== radiance) {
+        bindings = bind(radiance, target.levels);
       }
-      for (const prepared of passes) {
-        const descriptor: GPURenderPassDescriptor = {
-          colorAttachments: [{ view: prepared.output, loadOp: "clear", storeOp: "store" }],
-        };
-        const pass = encoder.beginRenderPass(descriptor);
-        pass.setPipeline(prepared.pipeline);
-        pass.setBindGroup(0, prepared.bindings);
-        pass.draw(3);
-        pass.end();
+      const pass = encoder.beginComputePass({ label: "bloom" });
+      pass.setPipeline(pipeline);
+      for (const { group, columns, rows } of bindings.passes) {
+        pass.setBindGroup(0, group);
+        pass.dispatchWorkgroups(columns, rows);
       }
-      if (!output) {
-        throw new Error("Missing bloom output.");
-      }
-      return output;
+      pass.end();
+      return bindings.output;
     },
-    /** Release the filter's textures; the caller retains the device. */
-    dispose() {
-      lifetime.dispose();
-    },
+    /** Release size-dependent resources when glare is disabled or this owner is retired. */
+    clear,
   };
 }

@@ -13,522 +13,892 @@
   </head>
   <body>
     <main id="app">
-      <canvas aria-label="Black hole view" aria-describedby="navigation-hint" tabindex="0"></canvas>
+      <h1 class="visually-hidden">Nullray — Light in curved space</h1>
+      <canvas
+        aria-label="Observation canvas"
+        aria-describedby="observation-name diagnostic-status navigation-hint"
+        tabindex="0"
+      ></canvas>
+      <svg id="critical-curve" hidden aria-hidden="true" preserveAspectRatio="none">
+        <path fill="none" vector-effect="non-scaling-stroke" />
+      </svg>
+
+      <span id="ray-marker" aria-hidden="true" hidden></span>
       <header class="masthead">
-        <div class="wordmark">
-          <span class="orbit-mark" aria-hidden="true"></span>
-          <div>
-            <h1>NULLRAY</h1>
-            <p>A relativistic observatory</p>
-          </div>
-        </div>
+        <button
+          class="wordmark quiet"
+          type="button"
+          popovertarget="about"
+          aria-label="Nullray, about the model"
+          title="About Nullray"
+        >
+          <span class="orbit-mark" aria-hidden="true"></span>NULLRAY
+        </button>
         <div class="header-actions">
           <button
+            type="button"
+            id="reset-view"
+            class="icon-button quiet"
+            aria-label="Reset view"
+            title="Reset view · R"
+          >
+            <span data-icon="RotateCcw"></span>
+          </button>
+          <button
+            type="button"
+            id="share-view"
+            class="icon-button quiet"
+            aria-label="Share view"
+            title="Share view"
+            commandfor="view-dialog"
+            command="show-modal"
+          >
+            <span data-icon="Share2"></span>
+          </button>
+          <button
             id="focus-view"
+            class="icon-button quiet"
             type="button"
             aria-label="Hide controls"
-            aria-pressed="false"
             title="Image only · H"
           >
-            ◩
+            <span data-icon="EyeOff" class="when-off"></span
+            ><span data-icon="Eye" class="when-on"></span>
           </button>
-          <button type="button" class="quiet" popovertarget="about" aria-label="About the model">
-            About
+          <button id="toggle-controls" type="button" popovertarget="controls" aria-label="Settings">
+            <span data-icon="SlidersHorizontal"></span><span class="button-text">Settings</span>
           </button>
-          <button id="toggle-controls" type="button" popovertarget="controls">Settings</button>
         </div>
       </header>
       <aside class="observation" aria-label="Observation">
-        <p id="observation-name">Thermal disk</p>
-        <p id="observation-state" class="hint">Starting</p>
+        <div class="observation-heading">
+          <p id="observation-name">Thermal disk</p>
+          <p id="observation-state" role="status" aria-busy="true">Starting</p>
+        </div>
+        <label for="diagnostic" class="visually-hidden">Diagnostic view</label>
+        <select id="diagnostic">
+          <optgroup label="Observation">
+            <option value="image">Image</option>
+            <option value="frequency">Frequency shift</option>
+            <option value="order">Equatorial crossings</option>
+            <option value="domain">Source domain</option>
+          </optgroup>
+          <optgroup label="Vacuum references">
+            <option value="shadow">Capture mask</option>
+            <option value="vacuum">Vacuum sky</option>
+          </optgroup>
+          <optgroup label="Polarization in vacuum">
+            <option value="polarization">Linear polarization</option>
+            <option value="angle">Polarization angle</option>
+          </optgroup>
+        </select>
+        <details class="legend" id="legend" hidden>
+          <summary>Legend <span class="swatches" id="legend-scale"></span></summary>
+          <ul class="domain-key">
+            <li>Primary sky</li>
+            <li>Other exterior</li>
+            <li>Negative infinity</li>
+            <li>Extinction</li>
+            <li>Singularity</li>
+            <li>Source-free</li>
+          </ul>
+          <p id="diagnostic-status"></p>
+          <p class="missing-key">Unresolved samples</p>
+        </details>
       </aside>
+      <div id="feedback-home" class="feedback-slot">
+        <p id="feedback" class="feedback" role="status"></p>
+      </div>
 
       <section id="controls" class="panel settings" popover="auto" aria-label="Scene settings">
         <div class="panel-heading">
           <h2>Settings</h2>
           <button
             type="button"
-            class="icon-button"
-            popovertarget="controls"
-            popovertargetaction="hide"
+            autofocus
             aria-label="Close settings"
+            class="icon-button quiet"
+            commandfor="controls"
+            command="hide-popover"
           >
-            ×
+            <span data-icon="X"></span>
           </button>
           <div id="settings-feedback" class="feedback-slot"></div>
         </div>
-        <fieldset class="controls-grid">
-          <legend class="visually-hidden">Spacetime and exposure</legend>
-          <div class="control">
-            <label for="spin">Spin</label><output id="spin-value" for="spin"></output
-            ><input
-              id="spin"
-              type="range"
-              min="-1.5"
-              max="1.5"
-              step="0.01"
-              aria-describedby="spacetime-hint"
-            />
-          </div>
-          <div class="control">
-            <label for="charge">Charge</label><output id="charge-value" for="charge"></output
-            ><input
-              id="charge"
-              type="range"
-              min="-1.5"
-              max="1.5"
-              step="0.01"
-              aria-describedby="spacetime-hint"
-            />
-          </div>
-          <p id="spacetime-hint" class="hint">
-            a² + q² &lt; 1: two horizons · = 1: extremal · &gt; 1: naked singularity.
+        <div class="panel-body">
+          <details name="settings-section" open>
+            <summary>Spacetime <span>Geometry · mass</span></summary>
+            <div class="fields">
+              <div class="quantity">
+                <label for="spin">Spin</label>
+                <span class="value"><input type="number" step="any" required /></span>
+                <input
+                  id="spin"
+                  type="range"
+                  min="-1.5"
+                  max="1.5"
+                  step="0.01"
+                  aria-describedby="spacetime-hint"
+                />
+              </div>
+              <div class="quantity">
+                <label for="charge">Charge</label>
+                <span class="value"><input type="number" step="any" required /></span>
+                <input
+                  id="charge"
+                  type="range"
+                  min="-1.5"
+                  max="1.5"
+                  step="0.01"
+                  aria-describedby="spacetime-hint"
+                />
+              </div>
+              <p id="spacetime-hint" class="hint"></p>
+              <div class="quantity">
+                <label for="mass">Mass</label>
+                <span class="value"><input type="number" step="any" required />M<sub>☉</sub></span>
+                <input id="mass" type="range" min="0" max="11" step="0.05" data-scale="log" />
+              </div>
+              <p class="hint">
+                Mass sets the scale for a steady disk and jets. One M is GM/c<sup>2</sup> in
+                distance or GM/c<sup>3</sup> in time.
+              </p>
+            </div>
+          </details>
+          <details name="settings-section">
+            <summary>Observer <span>Position · motion · camera</span></summary>
+            <div class="fields">
+              <div class="field">
+                <label for="navigation">Navigation</label
+                ><select id="navigation">
+                  <option value="orbit">Orbit</option>
+                  <option value="free">Free</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="observer-model">Observer</label>
+                <select id="observer-model">
+                  <option value="zamo">Zero angular momentum</option>
+                  <option value="static">Static</option>
+                  <option value="regular">Horizon-regular frame</option>
+                  <option value="freefall">Free fall</option>
+                  <option value="custom">Coordinate velocity</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="observer-chart">Placement chart</label>
+                <select id="observer-chart">
+                  <option value="ingoing">Ingoing</option>
+                  <option value="outgoing">Outgoing</option>
+                </select>
+              </div>
+              <div id="observer-velocity" class="fields">
+                <div class="field">
+                  <label id="velocity-0-label" for="velocity-0">Velocity X</label
+                  ><input id="velocity-0" type="number" step="any" />
+                </div>
+                <div class="field">
+                  <label id="velocity-1-label" for="velocity-1">Velocity Y</label
+                  ><input id="velocity-1" type="number" step="any" />
+                </div>
+                <div class="field">
+                  <label id="velocity-2-label" for="velocity-2">Velocity Z</label
+                  ><input id="velocity-2" type="number" step="any" />
+                </div>
+                <p id="velocity-hint" class="hint"></p>
+              </div>
+              <div id="observer-clock" class="fields">
+                <div class="field">
+                  <label for="orientation">Camera axes</label>
+                  <select id="orientation">
+                    <option value="gyroscope">Gyroscope</option>
+                    <option value="local">Local rest frame</option>
+                  </select>
+                </div>
+                <div class="quantity">
+                  <label for="proper-time">Elapsed proper time</label>
+                  <span class="value"><input type="number" step="any" required />M</span>
+                  <input id="proper-time" type="range" min="0" max="200" step="0.01" />
+                </div>
+              </div>
+              <div class="quantity">
+                <label for="distance">Signed radius</label>
+                <span class="value"><input type="number" step="any" required />r<sub>g</sub></span>
+                <input
+                  id="distance"
+                  type="range"
+                  min="-200"
+                  max="200"
+                  step="0.1"
+                  aria-describedby="distance-hint"
+                />
+              </div>
+              <div class="quantity">
+                <label for="inclination">Inclination</label>
+                <span class="value"><input type="number" step="any" required />°</span>
+                <input id="inclination" type="range" min="0" max="180" step="0.1" />
+              </div>
+              <div class="quantity">
+                <label for="azimuth">Azimuth</label>
+                <span class="value"><input type="number" step="any" required />°</span>
+                <input id="azimuth" type="range" min="0" max="360" step="0.1" />
+              </div>
+              <div class="quantity">
+                <label for="fov">Field of view</label>
+                <span class="value"><input type="number" step="any" required />°</span>
+                <input id="fov" type="range" min="5" max="120" step="0.5" />
+              </div>
+              <p id="distance-hint" class="hint">
+                These coordinates set the observer’s position or free-fall starting point. Moving
+                the camera adds no physical velocity.
+              </p>
+              <p class="hint" id="endpoint"></p>
+            </div>
+          </details>
+          <details name="settings-section">
+            <summary>Light sources <span>Disk · jets · sky</span></summary>
+            <div class="fields">
+              <p class="hint" id="source-override" hidden></p>
+              <div class="fields" id="disk-controls">
+                <div class="field">
+                  <label for="disk-mode">Disk model</label
+                  ><select id="disk-mode">
+                    <option value="prescribed">Prescribed temperature</option>
+                    <option value="steady">Steady thin disk</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="inner-mode">Inner edge</label
+                  ><select id="inner-mode">
+                    <option value="fixed">Fixed radius</option>
+                    <option value="isco">Follow ISCO</option>
+                  </select>
+                </div>
+                <div class="quantity">
+                  <label for="disk-inner">Inner radius</label>
+                  <span class="value"><input type="number" step="any" required />M</span>
+                  <input id="disk-inner" type="range" min="1" max="32" step="0.1" />
+                </div>
+                <div class="quantity">
+                  <label for="disk-outer">Outer radius</label>
+                  <span class="value"><input type="number" step="any" required />M</span>
+                  <input id="disk-outer" type="range" min="2" max="120" step="0.1" />
+                </div>
+                <p id="disk-hint" class="hint"></p>
+                <div id="prescribed" class="fields">
+                  <div class="quantity">
+                    <label for="disk-temperature">Peak temperature</label>
+                    <span class="value"><input type="number" step="any" required />K</span>
+                    <input id="disk-temperature" type="range" min="1000" max="30000" step="100" />
+                  </div>
+                  <div class="quantity">
+                    <label for="disk-structure">Disk structure</label>
+                    <span class="value"><input type="number" step="any" required />%</span>
+                    <input id="disk-structure" type="range" min="0" max="100" step="1" />
+                  </div>
+                  <div class="quantity">
+                    <label for="disk-thickness">Peak height H/r</label>
+                    <span class="value"><input type="number" step="any" required />%</span>
+                    <input id="disk-thickness" type="range" min="0" max="20" step="0.1" />
+                  </div>
+                  <div class="quantity">
+                    <label for="disk-optical-depth">Optical depth</label>
+                    <span class="value"><input type="number" step="any" required /></span>
+                    <input id="disk-optical-depth" type="range" min="0.1" max="30" step="0.1" />
+                  </div>
+                  <p id="emission-hint" class="hint">
+                    Zero height selects an opaque equatorial surface. A finite height adds
+                    absorption and emission through the disk.
+                  </p>
+                </div>
+                <div id="steady" class="fields">
+                  <div class="quantity">
+                    <label for="accretion-rate">Accretion rate</label>
+                    <span class="value"><input type="number" step="any" required />kg/s</span>
+                    <input
+                      id="accretion-rate"
+                      type="range"
+                      min="0"
+                      max="26"
+                      step="0.1"
+                      data-scale="log"
+                    />
+                  </div>
+                  <p id="steady-hint" class="hint"></p>
+                </div>
+                <div class="field">
+                  <label for="jet-mode">Bipolar jet</label
+                  ><select id="jet-mode">
+                    <option value="off">Off</option>
+                    <option value="on">Optically thin synchrotron</option>
+                  </select>
+                </div>
+                <div id="jet-controls" class="fields">
+                  <div class="quantity">
+                    <label for="jet-speed">Outflow speed</label>
+                    <span class="value"><input type="number" step="any" required />c</span>
+                    <input id="jet-speed" type="range" min="0.05" max="0.99" step="0.01" />
+                  </div>
+                  <div class="quantity">
+                    <label for="jet-opening">Outer half-angle</label>
+                    <span class="value"><input type="number" step="any" required />°</span>
+                    <input id="jet-opening" type="range" min="3" max="30" step="1" />
+                  </div>
+                  <div class="quantity">
+                    <label for="jet-inner">Launch height</label>
+                    <span class="value"><input type="number" step="any" required />M</span>
+                    <input id="jet-inner" type="range" min="1" max="20" step="0.1" />
+                  </div>
+                  <div class="quantity">
+                    <label for="jet-outer">Jet outer radius</label>
+                    <span class="value"><input type="number" step="any" required />M</span>
+                    <input id="jet-outer" type="range" min="5" max="150" step="0.5" />
+                  </div>
+                  <div class="quantity">
+                    <label for="jet-energy">Minimum Lorentz factor</label>
+                    <span class="value"><input type="number" step="any" required /></span>
+                    <input
+                      id="jet-energy"
+                      type="range"
+                      min="0"
+                      max="6"
+                      step="0.05"
+                      data-scale="log"
+                    />
+                  </div>
+                  <div class="quantity">
+                    <label for="jet-density">Launch density</label>
+                    <span class="value"
+                      ><input type="number" step="any" required />cm<sup>−3</sup></span
+                    >
+                    <input
+                      id="jet-density"
+                      type="range"
+                      min="2"
+                      max="12"
+                      step="0.1"
+                      data-scale="log"
+                    />
+                  </div>
+                  <div class="quantity">
+                    <label for="jet-field">Magnetic field</label>
+                    <span class="value"><input type="number" step="any" required />G</span>
+                    <input
+                      id="jet-field"
+                      type="range"
+                      min="0"
+                      max="6"
+                      step="0.1"
+                      data-scale="log"
+                    />
+                  </div>
+                  <p class="hint">
+                    Both cones emit optically thin synchrotron light. The tangled field sets the
+                    spectrum at launch.
+                  </p>
+                </div>
+              </div>
+              <div class="quantity">
+                <label for="other-universes">Other exteriors</label>
+                <span class="value"><input type="number" step="any" required />%</span>
+                <input id="other-universes" type="range" min="0" max="100" step="1" />
+              </div>
+              <div class="quantity">
+                <label for="sky-brightness">Sky brightness</label>
+                <span class="value"><input type="number" step="any" required />×</span>
+                <input
+                  id="sky-brightness"
+                  type="range"
+                  min="0"
+                  max="64"
+                  step="0.0625"
+                  data-scale="quartic"
+                />
+              </div>
+            </div>
+          </details>
+          <details name="settings-section">
+            <summary>Medium <span>Cold plasma · refraction</span></summary>
+            <div class="fields">
+              <div class="field">
+                <label for="plasma-mode">Propagation</label>
+                <select id="plasma-mode">
+                  <option value="off">Vacuum · optical color</option>
+                  <option value="on">Cold plasma · narrowband</option>
+                </select>
+              </div>
+              <div id="plasma-controls" class="fields">
+                <div class="quantity">
+                  <label for="plasma-frequencyGHz">Observing frequency</label>
+                  <span class="value"><input type="number" step="any" required />GHz</span>
+                  <input
+                    id="plasma-frequencyGHz"
+                    type="range"
+                    min="0"
+                    max="3"
+                    step="0.025"
+                    data-scale="log"
+                  />
+                </div>
+                <div class="quantity">
+                  <label for="plasma-density">Density scale</label>
+                  <span class="value"
+                    ><input type="number" step="any" required />cm<sup>−3</sup></span
+                  >
+                  <input
+                    id="plasma-density"
+                    type="range"
+                    min="6"
+                    max="14"
+                    step="0.05"
+                    data-scale="log"
+                  />
+                </div>
+                <div class="quantity">
+                  <label for="plasma-radius">Density radius</label>
+                  <span class="value"><input type="number" step="any" required />M</span>
+                  <input
+                    id="plasma-radius"
+                    type="range"
+                    min="0"
+                    max="2"
+                    step="0.025"
+                    data-scale="log"
+                  />
+                </div>
+                <div class="quantity">
+                  <label for="plasma-heating">Heating contrast</label>
+                  <span class="value"><input type="number" step="any" required /></span>
+                  <input id="plasma-heating" type="range" min="0" max="9" step="0.1" />
+                </div>
+                <p class="hint">
+                  One radio band. A brightness temperature of 6,500 K gives unit intensity before
+                  exposure. Heating lowers the electron density in a rotating pattern.
+                </p>
+              </div>
+            </div>
+          </details>
+          <details name="settings-section">
+            <summary>Detector <span>Exposure · color · polarization</span></summary>
+            <div class="fields">
+              <div class="quantity">
+                <label for="exposure">Exposure</label>
+                <span class="value"><input type="number" step="any" required />EV</span>
+                <input id="exposure" type="range" min="-18" max="6" step="0.1" />
+              </div>
+              <div class="quantity">
+                <label for="white-balance">White balance</label>
+                <span class="value"><input type="number" step="any" required />K</span>
+                <input id="white-balance" type="range" min="2500" max="12000" step="100" />
+              </div>
+              <div class="quantity">
+                <label for="bloom">Bloom</label>
+                <span class="value"><input type="number" step="any" required />%</span>
+                <input id="bloom" type="range" min="0" max="100" step="1" />
+              </div>
+              <div class="field">
+                <label for="analyzer-mode">Polarizer</label
+                ><select id="analyzer-mode">
+                  <option value="off">None</option>
+                  <option value="linear">Linear analyzer</option>
+                </select>
+              </div>
+              <div class="quantity">
+                <label for="analyzer-angle">Analyzer angle</label>
+                <span class="value"><input type="number" step="any" required />°</span>
+                <input id="analyzer-angle" type="range" min="0" max="179" step="1" />
+              </div>
+              <p id="detector-hint" class="hint"></p>
+            </div>
+          </details>
+          <details name="settings-section">
+            <summary>Display <span>Resolution · highlights</span></summary>
+            <div class="fields">
+              <div class="field">
+                <label for="exploration-resolution">Exploration detail</label
+                ><select id="exploration-resolution">
+                  <option value="1">100% · Native</option>
+                  <option value="0.75">75%</option>
+                  <option value="0.5">50% · Faster</option>
+                  <option value="0.25">25% · Lightest</option>
+                  <option value="auto">Auto · Adaptive</option>
+                </select>
+              </div>
+              <p class="hint">
+                Auto adapts only during playback. Pause in Auto or take a photograph for native
+                pixels, up to the device limit.
+              </p>
+              <div class="field">
+                <label for="display-mode">Display</label
+                ><select id="display-mode">
+                  <option value="auto">Automatic</option>
+                  <option value="hdr">HDR</option>
+                  <option value="sdr">SDR</option>
+                </select>
+              </div>
+              <p id="display-status" class="hint"></p>
+              <p id="raster-size" class="hint"></p>
+              <p id="device-info" class="hint"></p>
+            </div>
+          </details>
+          <details name="settings-section">
+            <summary>Audio <span>Local soundtrack</span></summary>
+            <div class="fields">
+              <div class="fields">
+                <label for="audio-file">Audio file</label>
+                <input id="audio-file" type="file" accept="audio/*" />
+              </div>
+              <audio
+                id="audio-player"
+                controls
+                preload="metadata"
+                aria-label="Local soundtrack"
+                hidden
+              ></audio>
+              <button id="audio-clear" type="button" class="quiet" disabled>Clear audio</button>
+              <p id="audio-status" class="hint" role="status">
+                Choose a soundtrack. Your file stays on this device.
+              </p>
+            </div>
+          </details>
+        </div>
+      </section>
+      <section id="views-panel" class="panel library" popover="auto" aria-label="Views">
+        <header class="panel-heading">
+          <h2 id="views-panel-title">Views</h2>
+          <button
+            type="button"
+            autofocus
+            aria-label="Close views"
+            class="icon-button quiet"
+            commandfor="views-panel"
+            command="hide-popover"
+          >
+            <span data-icon="X"></span>
+          </button>
+        </header>
+        <div class="panel-body">
+          <div id="presets" class="preset-grid"></div>
+          <details>
+            <summary>Saved views <span>On this browser</span></summary>
+            <form id="bookmarks" class="fields">
+              <label for="saved-name">Name this view</label>
+              <input
+                id="saved-name"
+                type="text"
+                autocomplete="off"
+                enterkeyhint="done"
+                required
+                pattern=".*\S.*"
+                title="Include at least one non-space character."
+              />
+              <button type="submit">Save current view</button>
+              <label for="saved-views">Saved view</label
+              ><select id="saved-views" disabled></select>
+              <div class="button-row">
+                <button id="load-view" type="button" disabled>Open saved view</button
+                ><button id="delete-view" type="button" class="quiet" disabled>
+                  Delete saved view
+                </button>
+              </div>
+              <button id="undo-view" type="button" hidden>Undo deletion</button>
+              <p id="saved-status" class="hint" role="status"></p>
+            </form>
+          </details>
+          <details>
+            <summary>Open photograph <span>From a JSON file</span></summary>
+            <div class="fields">
+              <label for="load-photo">Photograph record</label>
+              <input type="file" id="load-photo" accept="application/json,.json" />
+              <p id="record-status" role="status" class="hint">
+                Open the saved inputs, camera and epoch. Take a new photograph at this screen’s
+                resolution.
+              </p>
+            </div>
+          </details>
+        </div>
+      </section>
+
+      <section id="about" class="panel about" popover="auto" aria-label="About the model">
+        <header class="panel-heading">
+          <h2 id="about-title">Nullray</h2>
+          <button
+            type="button"
+            autofocus
+            aria-label="Close about Nullray"
+            class="icon-button quiet"
+            commandfor="about"
+            command="hide-popover"
+          >
+            <span data-icon="X"></span>
+          </button>
+        </header>
+        <div class="panel-body">
+          <p>
+            Trace light from your camera back to its source in Kerr–Newman spacetime. Gravity bends
+            light from the far side of the disk into the arc above it.
           </p>
-          <div class="control">
-            <label for="exposure">Exposure</label
-            ><output id="exposure-value" for="exposure"></output
-            ><input id="exposure" type="range" min="-6" max="6" step="0.1" />
-          </div>
-        </fieldset>
-        <details name="settings-section">
-          <summary>Observer <span>Position · motion · camera</span></summary>
-          <fieldset class="controls-grid">
-            <legend class="visually-hidden">Camera</legend>
-            <div class="control">
-              <label for="navigation">Navigation</label
-              ><select id="navigation">
-                <option value="orbit">Orbit</option>
-                <option value="free">Free</option>
-              </select>
-            </div>
-            <div class="control">
-              <label for="observer-model">Observer</label>
-              <select id="observer-model">
-                <option value="zamo">Zero angular momentum</option>
-                <option value="static">Static</option>
-                <option value="regular">Horizon-regular frame</option>
-                <option value="freefall">Free fall</option>
-                <option value="custom">Coordinate velocity</option>
-              </select>
-            </div>
-            <div class="control">
-              <label for="observer-chart">Placement chart</label>
-              <select id="observer-chart">
-                <option value="ingoing">Ingoing</option>
-                <option value="outgoing">Outgoing</option>
-              </select>
-            </div>
-            <div id="observer-velocity" class="control">
-              <div class="control">
-                <label id="velocity-0-label" for="velocity-0">Velocity X</label
-                ><input id="velocity-0" type="number" step="0.01" />
-              </div>
-              <div class="control">
-                <label id="velocity-1-label" for="velocity-1">Velocity Y</label
-                ><input id="velocity-1" type="number" step="0.01" />
-              </div>
-              <div class="control">
-                <label id="velocity-2-label" for="velocity-2">Velocity Z</label
-                ><input id="velocity-2" type="number" step="0.01" />
-              </div>
-              <p id="velocity-hint" class="hint"></p>
-            </div>
-            <div id="observer-clock" class="control">
-              <label for="proper-time">Elapsed proper time</label
-              ><output id="proper-time-value" for="proper-time"></output>
-              <input id="proper-time" type="range" min="0" max="100" step="0.01" />
-            </div>
-            <div class="control">
-              <label for="inclination">Inclination</label
-              ><output id="inclination-value" for="inclination"></output
-              ><input id="inclination" type="range" min="0" max="180" step="0.1" />
-            </div>
-            <div class="control">
-              <label for="distance">Signed radius</label
-              ><output id="distance-value" for="distance"></output
-              ><input
-                id="distance"
-                type="range"
-                min="-200"
-                max="200"
-                step="0.1"
-                aria-describedby="distance-hint"
-              />
-            </div>
-            <div class="control">
-              <label for="fov">Field of view</label><output id="fov-value" for="fov"></output
-              ><input id="fov" type="range" min="5" max="120" step="0.5" />
-            </div>
-            <p id="distance-hint" class="hint">
-              Radii are in rɢ = GM/c²; negative values enter the extended geometry. Moving the
-              camera never changes the observer's velocity.
-            </p>
-          </fieldset>
-        </details>
-        <details name="settings-section">
-          <summary>Light <span>Atmosphere · distant stars</span></summary>
-          <fieldset class="controls-grid">
-            <legend class="visually-hidden">Light</legend>
-            <div class="control">
-              <label for="disk-temperature">Disk temperature</label
-              ><output id="disk-temperature-value" for="disk-temperature"></output
-              ><input id="disk-temperature" type="range" min="1000" max="30000" step="100" />
-            </div>
-            <div class="control">
-              <label for="disk-structure">Disk structure</label
-              ><output id="disk-structure-value" for="disk-structure"></output
-              ><input
-                id="disk-structure"
-                type="range"
-                min="0"
-                max="1"
-                step="0.01"
-                aria-describedby="emission-hint"
-              />
-            </div>
-            <div class="control">
-              <label for="disk-thickness">Disk thickness</label>
-              <output id="disk-thickness-value" for="disk-thickness"></output>
-              <input id="disk-thickness" type="range" min="0" max="0.2" step="0.001" />
-            </div>
-            <div class="control">
-              <label for="disk-optical-depth">Optical depth</label>
-              <output id="disk-optical-depth-value" for="disk-optical-depth"></output>
-              <input id="disk-optical-depth" type="range" min="0.1" max="30" step="0.1" />
-            </div>
-            <div class="control">
-              <label for="other-universes">Other universes</label>
-              <output id="other-universes-value" for="other-universes"></output>
-              <input id="other-universes" type="range" min="0" max="1" step="0.01" />
-            </div>
-            <div class="control">
-              <label for="sky-brightness">Sky brightness</label
-              ><output id="sky-brightness-value" for="sky-brightness"></output
-              ><input id="sky-brightness" type="range" min="0" max="64" step="0.1" />
-            </div>
-            <p id="emission-hint" class="hint">
-              Temperature sets the disk color. Thickness and optical depth shape its atmosphere;
-              structure adds sheared clouds.
-            </p>
-          </fieldset>
-        </details>
-        <details name="settings-section">
-          <summary>Jets <span>Relativistic outflow</span></summary>
-          <fieldset class="controls-grid">
-            <legend class="visually-hidden">Relativistic jets</legend>
-            <div class="control">
-              <label for="jet-mode">Bipolar jet</label
-              ><select id="jet-mode">
-                <option value="off">Off</option>
-                <option value="on">Optically thin synchrotron</option>
-              </select>
-            </div>
-            <div id="jet-controls" class="control">
-              <div class="control">
-                <label for="jet-speed">Outflow speed</label
-                ><output id="jet-speed-value" for="jet-speed"></output
-                ><input id="jet-speed" type="range" min="0.05" max="0.99" step="0.01" />
-              </div>
-              <div class="control">
-                <label for="jet-opening">Outer half-angle</label
-                ><output id="jet-opening-value" for="jet-opening"></output
-                ><input id="jet-opening" type="range" min="3" max="30" step="1" />
-              </div>
-              <div class="control">
-                <label for="jet-energy">Electron energy</label>
-                <output id="jet-energy-value" for="jet-energy"></output>
-                <input id="jet-energy" type="range" min="0" max="4" step="0.05" />
-              </div>
-              <div class="control">
-                <label for="jet-density">Launch electron density</label
-                ><output id="jet-density-value" for="jet-density"></output
-                ><input id="jet-density" type="range" min="4" max="12" step="0.1" />
-              </div>
-              <p class="hint">
-                Optically thin synchrotron emission from a tangled 1,000 G field around a
-                million-solar-mass hole.
-              </p>
-            </div>
-          </fieldset>
-        </details>
-        <details name="settings-section">
-          <summary>Image <span>Color · detail · highlights</span></summary>
-          <fieldset class="controls-grid">
-            <legend class="visually-hidden">Image</legend>
-            <div class="control">
-              <label for="white-balance">White balance</label
-              ><output id="white-balance-value" for="white-balance"></output>
-              <input id="white-balance" type="range" min="2500" max="12000" step="100" />
-            </div>
-            <div class="control">
-              <label for="bloom">Bloom</label><output id="bloom-value" for="bloom"></output
-              ><input id="bloom" type="range" min="0" max="1" step="0.01" />
-            </div>
-            <div class="control">
-              <label for="exploration-resolution">Exploration detail</label
-              ><select id="exploration-resolution">
-                <option value="1">100% · Native</option>
-                <option value="0.75">75%</option>
-                <option value="0.5">50% · Faster</option>
-                <option value="0.25">25% · Lightest</option>
-                <option value="auto">Auto · Adaptive playback</option>
-              </select>
-            </div>
-            <p class="hint">
-              100% is native pixels. Auto adapts only during playback. Photographs are always
-              native.
-            </p>
-            <div class="control">
-              <label for="display-mode">Display</label
-              ><select id="display-mode">
-                <option value="auto">Automatic</option>
-                <option value="hdr">HDR</option>
-                <option value="sdr">SDR</option>
-              </select>
-            </div>
-            <p id="display-status" class="hint"></p>
-          </fieldset>
-        </details>
-        <details name="settings-section">
-          <summary>Audio <span>Local soundtrack</span></summary>
-          <fieldset class="controls-grid">
-            <legend class="visually-hidden">Audio</legend>
-            <div class="control">
-              <label for="audio-file">Audio file</label>
-              <input id="audio-file" type="file" accept="audio/*" />
-            </div>
-            <audio
-              id="audio-player"
-              controls
-              preload="metadata"
-              aria-label="Local soundtrack"
-              hidden
-            ></audio>
-            <button id="audio-clear" type="button" class="quiet" disabled>Clear audio</button>
-            <p id="audio-status" class="hint" role="status">
-              Choose a soundtrack. Your file stays on this device.
-            </p>
-          </fieldset>
-        </details>
-        <details name="settings-section">
-          <summary>Plasma <span>Dispersive refraction</span></summary>
-          <fieldset class="controls-grid">
-            <legend class="visually-hidden">Propagation medium</legend>
-            <div class="control">
-              <label for="plasma-mode">Propagation</label>
-              <select id="plasma-mode">
-                <option value="off">Vacuum · optical color</option>
-                <option value="on">Cold plasma · narrowband</option>
-              </select>
-            </div>
-            <div id="plasma-controls" class="control">
-              <div class="control">
-                <label for="plasma-frequencyGHz">Observing frequency</label>
-                <output id="plasma-frequencyGHz-value" for="plasma-frequencyGHz"></output>
-                <input id="plasma-frequencyGHz" type="range" min="0" max="3" step="0.025" />
-              </div>
-              <div class="control">
-                <label for="plasma-density">Plasma density scale</label>
-                <output id="plasma-density-value" for="plasma-density"></output>
-                <input id="plasma-density" type="range" min="6" max="14" step="0.05" />
-              </div>
-              <div class="control">
-                <label for="plasma-radius">Density scale radius</label>
-                <output id="plasma-radius-value" for="plasma-radius"></output>
-                <input id="plasma-radius" type="range" min="0" max="2" step="0.025" />
-              </div>
-              <div class="control">
-                <label for="plasma-heating">Temperature contrast</label>
-                <output id="plasma-heating-value" for="plasma-heating"></output>
-                <input id="plasma-heating" type="range" min="0" max="9" step="0.1" />
-              </div>
-              <p class="hint">
-                One radio band shown as brightness temperature (white = 6500 K before exposure).
-                Heating lowers the density and bends the rays.
-              </p>
-            </div>
-          </fieldset>
-        </details>
-        <details name="settings-section">
-          <summary>Inspect <span>Paths · topology · polarization</span></summary>
-          <fieldset class="controls-grid">
-            <legend class="visually-hidden">Optical diagnostics</legend>
-            <div class="control">
-              <label for="diagnostic">Diagnostic view</label
-              ><select id="diagnostic">
-                <option value="image">Image</option>
-                <option value="frequency">Frequency shift</option>
-                <option value="order">Image order</option>
-                <option value="domain">Source domain</option>
-                <option value="polarization">Linear polarization degree</option>
-                <option value="angle">Polarization orientation</option>
-              </select>
-            </div>
-            <div class="control">
-              <label for="analyzer-mode">Polarizer</label
-              ><select id="analyzer-mode">
-                <option value="off">None</option>
-                <option value="linear">Linear analyzer</option>
-              </select>
-            </div>
-            <div id="analyzer-angle-control" class="control">
-              <label for="analyzer-angle">Analyzer angle</label
-              ><output id="analyzer-angle-value" for="analyzer-angle"></output>
-              <input id="analyzer-angle" type="range" min="0" max="179" step="1" />
-            </div>
-            <p id="diagnostic-status" class="hint"></p>
+          <p class="hint">
+            The disk, jets and plasma follow prescribed models. Sampling can miss fine arcs and
+            faint stars. Choose Capture mask to see which directions lead to the horizon in vacuum.
+          </p>
+          <h3>At the canvas</h3>
+          <p id="navigation-hint"></p>
+          <p><kbd>Space</kbd> Play or pause · <kbd>R</kbd> Reset · <kbd>H</kbd> Image only</p>
+          <p class="hint">
+            Use Inspect to follow a ray and identify its light sources. Use Compare to vary spin and
+            charge at a fixed epoch with the same observer settings.
+          </p>
+          <h3>Credits</h3>
+          <p class="hint">
+            HYG 4.4 by David Nash and CIE 1931 color data under
+            <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>. Nullray
+            converts the catalogue to a stellar sky and integrates spectra in color. The display
+            adapts the <a href="/licenses/Khronos-Apache-2.0.txt">Khronos PBR Neutral</a> tone
+            mapper.
+          </p>
+          <p class="hint">
+            <a href="/licenses/Lucide.txt">Lucide and Feather</a> ·
+            <a href="/licenses/Geist.txt">Geist</a> ·
+            <a href="/licenses/Geist-Mono.txt">Geist Mono</a>
+          </p>
+        </div>
+      </section>
+      <aside
+        id="inspector"
+        class="panel inspector"
+        popover="manual"
+        aria-labelledby="inspector-title"
+      >
+        <header class="panel-heading">
+          <h2 id="inspector-title">Ray inspector</h2>
+          <button
+            type="button"
+            id="center-ray"
+            class="icon-button quiet"
+            aria-label="Center ray"
+            title="Center ray"
+          >
+            <span data-icon="Crosshair"></span>
+          </button>
+          <button
+            type="button"
+            id="move-inspector"
+            class="icon-button quiet"
+            aria-label="Move inspector to the opposite edge"
+            title="Move to the other side"
+          >
+            <span data-icon="ArrowLeftRight"></span>
+          </button>
+          <button
+            type="button"
+            aria-label="Close ray inspector"
+            class="icon-button quiet"
+            commandfor="inspector"
+            command="hide-popover"
+          >
+            <span data-icon="X"></span>
+          </button>
+        </header>
+        <div class="panel-body">
+          <dl id="ray-reading" class="readings" aria-live="polite" aria-atomic="true"></dl>
+          <p id="ray-status" class="hint" role="status"></p>
+          <details id="ray-map">
+            <summary>Path <span>Radius and polar angle</span></summary>
             <figure class="topology-map">
               <svg
                 id="topology-map"
                 viewBox="0 0 348 236"
                 role="img"
-                aria-label="Kerr–Newman radius and latitude map"
+                aria-label="Kerr–Newman radius and polar angle map"
               ></svg>
               <figcaption>
-                Cyan: horizons · gold: stationary limits · red: singularity · white: observer ·
-                shaded: negative radius.
+                White marks the observer. Green joins ray samples. A dashed green line continues to
+                the singularity. Cyan marks horizons, gold marks stationary limits and red marks the
+                singularity. The radius scale compresses distance.
               </figcaption>
             </figure>
             <p id="topology-status" class="hint"></p>
-            <button type="button" id="inspect-ray">Trace center ray</button>
-            <button type="button" id="pick-ray">Pick image ray</button>
-            <p id="ray-status" class="hint" role="status"></p>
-          </fieldset>
-        </details>
-      </section>
-
-      <section id="views-panel" class="panel library" popover="auto" aria-label="Views">
-        <div class="panel-heading">
-          <h2>Views</h2>
+            <div id="ray-route"></div>
+          </details>
+          <p id="pick-hint" class="hint">
+            Pick another point on the image.
+            <span>Arrow keys move one pixel, or ten with Shift. Esc closes the inspector.</span>
+          </p>
+        </div>
+      </aside>
+      <dialog id="comparison" class="panel comparison" aria-labelledby="comparison-title">
+        <header class="panel-heading">
+          <h2 id="comparison-title">Compare geometry</h2>
           <button
             type="button"
-            class="icon-button"
-            popovertarget="views-panel"
-            popovertargetaction="hide"
-            aria-label="Close views"
+            id="toggle-parameters"
+            class="icon-button quiet"
+            aria-controls="comparison-parameters"
+            aria-expanded="true"
+            aria-label="Comparison parameters"
+            title="Hide parameters"
           >
-            ×
+            <span data-icon="EyeOff" class="when-open"></span>
+            <span data-icon="SlidersHorizontal" class="when-closed"></span>
           </button>
-        </div>
-        <div id="presets" class="preset-grid"></div>
-        <details>
-          <summary>Saved views <span>On this browser</span></summary>
-          <div class="library-fields">
-            <label for="saved-name">Name this view</label
-            ><input
-              id="saved-name"
-              type="text"
-              maxlength="80"
-              placeholder="Name"
-              autocomplete="off"
-            />
-            <button id="save-view" type="button">Save current view</button>
-            <label for="saved-views">Saved view</label
-            ><select id="saved-views" disabled></select>
-            <div class="button-row">
-              <button id="load-view" type="button" disabled>Open saved view</button
-              ><button id="delete-view" type="button" class="quiet" disabled>
-                Delete saved view
-              </button>
-            </div>
-            <button id="undo-view" type="button" hidden>Undo deletion</button>
-            <p id="saved-status" class="hint" role="status">Stored only in this browser.</p>
+          <button
+            type="button"
+            aria-label="Close compare geometry"
+            class="icon-button quiet"
+            commandfor="comparison"
+            command="request-close"
+          >
+            <span data-icon="X"></span>
+          </button>
+        </header>
+        <div class="panel-body">
+          <div class="segments">
+            <label
+              ><input
+                type="radio"
+                name="variant"
+                value="a"
+                id="variant-a"
+                aria-label="A · Original"
+              />A<span> · Original</span></label
+            >
+            <label
+              ><input
+                type="radio"
+                name="variant"
+                value="b"
+                id="variant-b"
+                aria-label="B · Adjusted"
+                checked
+              />B<span> · Adjusted</span></label
+            >
           </div>
-        </details>
-      </section>
-
-      <section id="about" class="panel about" popover="auto" aria-label="About the model">
-        <div class="panel-heading">
-          <h2>About</h2>
-          <button
-            type="button"
-            class="icon-button"
-            popovertarget="about"
-            popovertargetaction="hide"
-            aria-label="Close about"
-          >
-            ×
-          </button>
+          <div id="comparison-parameters">
+            <p class="hint" id="comparison-hint">
+              Change spin or charge in B. Both views keep the same time, camera and source settings.
+              The observer’s frame and an inner edge set to Follow ISCO can change.
+            </p>
+            <div class="fields">
+              <div class="field">
+                <label for="comparison-view">Both views</label
+                ><select id="comparison-view">
+                  <option value="image">Image</option>
+                  <option value="vacuum">Vacuum sky</option>
+                  <option value="shadow">Capture mask</option>
+                </select>
+              </div>
+              <div class="quantity">
+                <label for="compare-spin">Spin B</label>
+                <span class="value"><input type="number" step="any" required /></span>
+                <input id="compare-spin" type="range" min="-1.5" max="1.5" step="0.01" />
+              </div>
+              <div class="quantity">
+                <label for="compare-charge">Charge B</label>
+                <span class="value"><input type="number" step="any" required /></span>
+                <input id="compare-charge" type="range" min="-1.5" max="1.5" step="0.01" />
+              </div>
+            </div>
+            <p id="compare-feedback" class="feedback" role="status"></p>
+            <details>
+              <summary>Derived values <span>Geometry and observer</span></summary>
+              <table id="compare-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Quantity</th>
+                    <th scope="col">A</th>
+                    <th scope="col">B</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+              <p class="hint">
+                Velocity and sight use the observer’s Cartesian Kerr–Schild chart. A dash means the
+                value is unavailable. A limiting orbit on the horizon cannot emit.
+              </p>
+            </details>
+          </div>
+          <div class="dialog-actions">
+            <p id="compare-status" role="status" class="hint"></p>
+            <button type="button" id="keep-comparison" class="primary">Keep B</button>
+          </div>
         </div>
-        <p>
-          Nullray traces light backward through Kerr–Newman spacetime to a thermal disk,
-          relativistic jets and the stars. Gravity alone forms the shadow and the repeated images.
-        </p>
-        <p class="hint">
-          An optical prototype: the matter is prescribed, not simulated, and fine arcs or stellar
-          images can be undersampled. Diagnostic views mark unfinished rays in pink.
-        </p>
-        <hr />
-        <p class="section-label">At the canvas</p>
-        <p>
-          <kbd>Arrows</kbd> turn · <kbd>+</kbd> / <kbd>−</kbd> approach<br /><kbd>Space</kbd> pause
-          · <kbd>R</kbd> reset · <kbd>H</kbd> image only<br />
-          Pause to settle the image; Photograph renders a 64-sample still.
-        </p>
-      </section>
+      </dialog>
 
       <div class="bottom-ui">
-        <div id="feedback-home" class="feedback-slot">
-          <p id="feedback" class="feedback" role="status"></p>
-        </div>
         <section id="photo-status" class="photo-card" aria-label="Photograph" hidden>
           <div class="photo-heading">
-            <strong id="photo-label">Refining</strong
-            ><button id="export-photo" type="button" disabled>Save photograph</button>
+            <strong id="photo-label">Refining</strong>
+            <button
+              type="button"
+              class="icon-button quiet"
+              aria-label="Close photograph"
+              id="close-photo"
+            >
+              <span data-icon="X"></span>
+            </button>
           </div>
-          <progress
-            id="photo-progress"
-            max="64"
-            value="0"
-            aria-label="Photograph samples"
-          ></progress>
-          <p id="sampling-status" class="hint" role="status"></p>
+          <progress id="photo-progress" value="0" aria-label="Photograph progress"></progress>
+          <p id="sampling-status" class="hint"></p>
+          <div class="photo-actions">
+            <button id="export-photo" type="button" class="primary" disabled>
+              <span data-icon="Download"></span>Save PNG
+            </button>
+            <button id="export-record" type="button" disabled>Save JSON</button>
+          </div>
           <p id="export-status" class="hint" role="status"></p>
         </section>
         <nav class="toolbar" aria-label="Explore the scene">
-          <button type="button" popovertarget="views-panel">Views</button>
-          <button id="reset-view" type="button" aria-label="Reset view">Reset</button>
-          <button id="toggle-motion" type="button" aria-label="Pause motion">Pause</button>
-          <button id="photograph" type="button" class="primary" aria-label="Refine still image">
-            Photograph
+          <button type="button" popovertarget="views-panel" id="open-views">
+            <span data-icon="Images"></span>Views
+          </button>
+          <button id="toggle-motion" type="button" class="playing">
+            <span data-icon="Pause" class="when-on"></span
+            ><span data-icon="Play" class="when-off"></span><span id="motion-label">Pause</span>
+          </button>
+          <button id="inspect-ray" type="button" popovertarget="inspector">
+            <span data-icon="Crosshair"></span>Inspect
+          </button>
+          <button id="compare" type="button" commandfor="comparison" command="show-modal">
+            <span data-icon="Columns2"></span>Compare
           </button>
           <button
-            id="share-view"
+            id="photograph"
             type="button"
-            aria-label="Share view"
-            commandfor="view-dialog"
-            command="show-modal"
+            class="primary"
+            aria-controls="photo-status"
+            aria-expanded="false"
           >
-            Share
+            <span data-icon="Camera"></span>Photograph
           </button>
         </nav>
-        <p id="navigation-hint" class="navigation-hint"></p>
       </div>
       <footer class="telemetry">
         <p id="status" role="status">Starting…</p>
         <button id="retry" type="button" hidden>Retry renderer</button>
         <p id="render-detail"></p>
       </footer>
-
-      <dialog id="view-dialog" aria-labelledby="view-title">
+      <dialog id="view-dialog" aria-labelledby="view-dialog-title">
         <header class="panel-heading">
-          <h2 id="view-title">View link</h2>
+          <h2 id="view-dialog-title">View link</h2>
           <button
             type="button"
-            class="icon-button"
             aria-label="Close view link"
+            class="icon-button quiet"
             commandfor="view-dialog"
             command="request-close"
           >
-            ×
+            <span data-icon="X"></span>
           </button>
         </header>
-        <p>Opens this scene, camera and moment.</p>
-        <label for="view-link">Link</label
-        ><input id="view-link" type="text" readonly spellcheck="false" autofocus />
-        <div class="dialog-actions">
-          <p id="copy-status" role="status"></p>
-          <button id="copy-view" type="button" class="primary">Copy link</button>
+        <div class="panel-body">
+          <p>Opens this scene, camera and moment.</p>
+          <label for="view-link">Link</label
+          ><input id="view-link" type="text" readonly spellcheck="false" autofocus />
+          <div class="dialog-actions">
+            <p id="copy-status" role="status"></p>
+            <button id="copy-view" type="button" class="primary">Copy link</button>
+          </div>
         </div>
       </dialog>
     </main>

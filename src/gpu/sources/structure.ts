@@ -1,5 +1,4 @@
-import { compileShader } from "../device.ts";
-import source from "../wgsl/sources/noise.wgsl?raw";
+import { latticeByte, latticeSize } from "../../physics/lattice.ts";
 
 /**
  * Owner of the generated lattice texture with sampler bindings borrowed by consumers.
@@ -14,27 +13,17 @@ export interface StructureField {
   dispose(): void;
 }
 
-/**
- * Generate and submit a deterministic 64³ scalar lattice on the borrowed device.
- *
- * @returns The field owner after submission, without waiting for GPU completion.
- * Subsequent work on the same queue observes the upload/generation order.
- */
-export async function createStructureField(device: GPUDevice): Promise<StructureField> {
-  const module = await compileShader(device, source, "material lattice");
-  const pipeline = await device.createComputePipelineAsync({ layout: "auto", compute: { module } });
+/** Enqueue the lattice once. Subsequent work on the same queue observes the upload. */
+export function createStructureField(device: GPUDevice): StructureField {
   using owned = new DisposableStack();
-  const size = 64;
+  const size = latticeSize;
   const texture = owned.adopt(
     device.createTexture({
       label: "material structure",
       dimension: "3d",
       size: [size, size, size],
-      format: "rgba8unorm",
-      usage:
-        GPUTextureUsage.TEXTURE_BINDING |
-        GPUTextureUsage.STORAGE_BINDING |
-        GPUTextureUsage.COPY_SRC,
+      format: "rg8unorm",
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
     }),
     (value) => value.destroy(),
   );
@@ -45,19 +34,17 @@ export async function createStructureField(device: GPUDevice): Promise<Structure
     minFilter: "linear",
     magFilter: "linear",
   });
-  const encoder = device.createCommandEncoder();
-  const pass = encoder.beginComputePass({ label: "material lattice" });
-  pass.setPipeline(pipeline);
-  pass.setBindGroup(
-    0,
-    device.createBindGroup({
-      layout: pipeline.getBindGroupLayout(0),
-      entries: [{ binding: 0, resource: texture.createView() }],
-    }),
-  );
-  pass.dispatchWorkgroups(size / 4, size / 4, size / 4);
-  pass.end();
-  device.queue.submit([encoder.finish()]);
+  // Red holds the scalar. On the tested Apple Metal adapter RG8 kept
+  // RGBA8 filtering speed at half the size. R8 slowed the main disk views.
+  const data = new Uint8Array(2 * size ** 3);
+  for (let index = 0; index < size ** 3; index++) {
+    data[2 * index] = latticeByte(index);
+  }
+  device.queue.writeTexture({ texture }, data, { bytesPerRow: 2 * size, rowsPerImage: size }, [
+    size,
+    size,
+    size,
+  ]);
   const lifetime = owned.move();
   return { texture, sampler, dispose: () => lifetime.dispose() };
 }

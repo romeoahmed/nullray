@@ -1,139 +1,175 @@
 import { cie1931 } from "../data/cie1931.ts";
 import type { Jet } from "./jet.ts";
 import { blackbodyXYZ, xyzToLinearRGB } from "./radiation.ts";
+import { boltzmannConstant, solarGravitationalRadius, speedOfLight } from "./units.ts";
+
+const pitchSteps = 2048;
+const electronSteps = 128;
+// The largest dimensionless argument is 5³. The omitted Bessel tail starts at e⁻¹²⁵.
+const extent = 5;
+
+/** Simpson weight on a grid with an even number of intervals. */
+function weight(i: number, count: number): number {
+  return i === 0 || i === count ? 1 : i % 2 === 0 ? 2 : 4;
+}
 
 /**
- * Build a local lookup of the normalized cumulative single-electron kernel.
+ * Isotropic pitch average at frequency t^(3/2), divided by √t and normalized
+ * to unit area in frequency before division. The low-frequency limit is finite.
  *
  * @remarks
- * Integrates F(x) in log-frequency cells, using the low-frequency power-law
- * limit below the grid and a saturated cumulative integral above it.
- * The returned closure owns the table and expects positive x.
+ * Crusius & Schlickeiser's product of K_{1/3} and K_{4/3} avoids a nested
+ * pitch integral. Evaluate both K functions by the same cosh quadrature.
  */
-function createSynchrotronCumulative(): (x: number) => number {
-  const lower = -20,
-    upper = Math.log(100),
-    count = 512;
-  const step = (upper - lower) / (count - 1);
-  const integral = new Float64Array(count);
-  let previous = 0;
-  let sum = 0;
-  for (let i = 0; i < count; i++) {
-    const x = Math.exp(lower + i * step);
-    // F(x)=x ∫ exp(-x cosh t) cosh(5t/3)/cosh(t) dt, after exchanging the Bessel integrals.
-    const limit = Math.acosh(80 / x + 1);
-    const spacing = limit / 128;
-    let kernel = 0;
-    for (let j = 0; j <= 128; j++) {
-      const t = j * spacing;
-      const cosh = Math.cosh(t);
-      kernel +=
-        ((j === 0 || j === 128 ? 1 : j % 2 === 0 ? 2 : 4) *
-          Math.exp(-x * cosh) *
-          Math.cosh((5 * t) / 3)) /
-        cosh;
-    }
-    const value = (x * x * kernel * spacing) / 3;
-    if (i > 0) {
-      sum += ((value + previous) * step) / 2;
-    } else {
-      sum = value * 0.75;
-    }
-    integral[i] = sum;
-    previous = value;
+function pitchKernel(t: number): number {
+  if (t === 0) {
+    // 3/(2 ∫F) times 2^(2/3) Γ(2/3) ∫₀^(π/2) sin^(5/3)(α) dα.
+    return 1.682493373184857;
   }
-  const normalization = integral[count - 1] ?? 1;
-  return (x: number) => {
-    const coordinate = (Math.log(x) - lower) / step;
-    if (coordinate <= 0) {
-      return ((integral[0] ?? 0) / normalization) * Math.exp((4 * coordinate * step) / 3);
+  const z = (t * Math.sqrt(t)) / 2;
+  const intervals = 64;
+  const step = Math.acosh(1 + 56 / z) / intervals;
+  let k1 = 0,
+    k4 = 0;
+  for (let i = 0; i <= intervals; i++) {
+    const s = i * step;
+    const factor = weight(i, intervals) * Math.exp(-z * Math.cosh(s));
+    k1 += factor * Math.cosh(s / 3);
+    k4 += factor * Math.cosh((4 * s) / 3);
+  }
+  k1 *= step / 3;
+  k4 *= step / 3;
+  return (
+    (((27 * Math.sqrt(3)) / (8 * Math.PI)) * z * z * (k4 * k1 - 0.6 * z * (k4 - k1) * (k4 + k1))) /
+    Math.sqrt(t)
+  );
+}
+
+/**
+ * Integrate the p = 3 electron distribution after the substitution v = (Xu)³.
+ * The second coordinate Y captures Razin suppression. At Y = 0 this also gives
+ * the vacuum spectrum. Both axes run from zero to the cube root of the tail bound.
+ */
+function electronIntegral(): (x: number, y: number) => number {
+  const scale = pitchSteps / extent ** 2;
+  const kernel = Float64Array.from({ length: pitchSteps + 1 }, (_, i) => pitchKernel(i / scale));
+  const rule = Array.from({ length: electronSteps }, (_, i) => {
+    const u = (i + 1) / electronSteps;
+    return {
+      a: u * u * scale,
+      b: scale / u,
+      weight: (weight(i + 1, electronSteps) * u ** 3) / electronSteps,
+    };
+  });
+  return (x, y) => {
+    let integral = 0;
+    // The endpoint at u = 0 has zero weight even for Y = 0.
+    for (const point of rule) {
+      const t = x * x * point.a + y * y * point.b;
+      if (t >= pitchSteps) {
+        continue;
+      }
+      const i = Math.floor(t);
+      const left = kernel[i] ?? NaN;
+      const right = kernel[i + 1] ?? NaN;
+      integral += point.weight * (left + (right - left) * (t - i));
     }
-    if (coordinate >= count - 1) {
-      return 1;
-    }
-    const i = Math.floor(coordinate);
-    const a = integral[i] ?? 0,
-      b = integral[i + 1] ?? 0;
-    return (a + (b - a) * (coordinate - i)) / normalization;
+    return integral;
   };
 }
 
-/** The kernel depends on no source parameter, so one table serves every jet spectrum. */
-let synchrotronCumulative: ((x: number) => number) | undefined;
+const visibleFrequency = 5e14;
+const light = speedOfLight * 100;
+const cyclotronPerGauss = 2.799248987e6;
+const electronSquared = 2.307077552e-19;
+const unitCoefficient =
+  ((4 * Math.PI) / 9) *
+  ((electronSquared * cyclotronPerGauss) / (1.5 * light)) *
+  (solarGravitationalRadius * 100);
+const visibleNormalization = (1e-3 * visibleFrequency) / blackbodyXYZ(6500)[1];
+
+/** Source parameters that rescale the universal p = 3 table at each emission event. */
+export interface JetSpectrum {
+  readonly band: "visible" | "radio";
+  readonly logScale: number;
+  readonly amplitude: number;
+}
 
 /**
- * Tabulate finite-cutoff synchrotron emission for isotropic p = 3 electrons.
- *
- * @remarks
- * Uses a tangled field and converts one M of path length using the black-hole
- * mass. Rows span the dimensionless frequency interval exp(-10) to exp(10).
- * The GPU supplies the remaining density, frequency, and refractive factors.
- *
- * @param jet - Validated source prescription, including positive field and electron cutoff.
- * @param frequencyGHz - Optional positive observing frequency in GHz; selects a
- * monochrome spectrum normalized to a 6500 K blackbody instead of CIE color.
- * @returns Caller-owned f32 RGB/padding rows and their frequency-coordinate scale.
- * @throws RangeError - If a stored spectrum is nonfinite.
+ * Factor emission into a dimensionless shape, frequency shift and normalization.
+ * Path length uses the same nominal solar mass as the thermal disk. Monochrome
+ * intensity uses the Rayleigh–Jeans reference at 6500 K, in cgs units.
  */
-export function createJetTable(
-  jet: Jet,
-  frequencyGHz?: number,
-): { readonly data: Float32Array<ArrayBuffer>; readonly scale: number } {
-  const cumulative = (synchrotronCumulative ??= createSynchrotronCumulative());
-  const normalization = blackbodyXYZ(6500)[1];
-  const electronSquared = 2.307077552e-19;
-  const cyclotron = 2.799248987e6 * jet.field;
-  const light = 2.99792458e10;
-  const radius = 1.476625038e5 * jet.massSolar;
-  const coefficient =
-    ((((4 * Math.PI) / 9) * electronSquared * cyclotron ** 2) / light) *
-    jet.density *
-    jet.gammaMin ** 2 *
-    radius;
-  const cutoff = (frequency: number) => {
-    let average = 0;
-    // Uniform cos(theta) quadrature averages an isotropic field without a polar singularity.
-    for (let i = 0; i < 12; i++) {
-      const cosine = (i + 0.5) / 12;
-      const sineSquared = 1 - cosine * cosine;
-      average +=
-        sineSquared *
-        cumulative(frequency / (1.5 * cyclotron * Math.sqrt(sineSquared) * jet.gammaMin ** 2));
-    }
-    return average / 8;
+export function jetSpectrum(jet: Jet, massSolar: number, frequencyGHz?: number): JetSpectrum {
+  const frequency = frequencyGHz === undefined ? visibleFrequency : frequencyGHz * 1e9;
+  const normalization =
+    frequencyGHz === undefined
+      ? visibleNormalization
+      : (light / frequency) ** 2 / (2 * (boltzmannConstant * 1e7) * 6500);
+  const critical = 1.5 * cyclotronPerGauss * jet.field * jet.gammaMin ** 2;
+  return {
+    band: frequencyGHz === undefined ? "visible" : "radio",
+    logScale: Math.fround(Math.log(frequency / critical)),
+    amplitude: Math.fround(unitCoefficient * jet.density * massSolar * jet.field * normalization),
   };
-  const scale = ((frequencyGHz ?? 500000) * 1e9) / (1.5 * cyclotron * jet.gammaMin ** 2);
-  const count = 256;
-  const table = new Float32Array(count * 4);
-  for (let row = 0; row < count; row++) {
-    const shift = Math.exp(-10 + (20 * row) / (count - 1)) / scale;
-    if (frequencyGHz !== undefined) {
-      const frequency = frequencyGHz * 1e9;
-      const thermal =
-        (2 * 6.62607015e-27 * frequency ** 3) /
-        light ** 2 /
-        Math.expm1((6.62607015e-27 * frequency) / (1.380649e-16 * 6500));
-      const value = ((coefficient / (frequency * shift)) * cutoff(frequency * shift)) / thermal;
-      table.set([value, value, value, 0], row * 4);
-    } else {
-      let x = 0,
-        y = 0,
-        z = 0;
-      for (const [i, match] of cie1931.entries()) {
-        const wavelength = 360 + i;
-        const weight =
-          (((i === 0 || i === cie1931.length - 1 ? 0.5 : 1) * coefficient * 1e-3) /
-            (normalization * wavelength * shift)) *
-          cutoff((2.99792458e17 / wavelength) * shift);
-        x += weight * match[0];
-        y += weight * match[1];
-        z += weight * match[2];
+}
+
+/** RGB samples in vacuum or samples along each axis of the scalar plasma table. */
+export const jetTableSize = 256;
+
+/**
+ * Tabulate a band once, independently of the scene. The caller owns the data.
+ * Visible rows are linear RGB. Radio rows hold log integrals at fixed Y, with
+ * increasing X along each row. The shader restores the analytic factor X⁴/x.
+ */
+export function createJetTable(band: JetSpectrum["band"]): Float32Array<ArrayBuffer> {
+  const integral = electronIntegral();
+  if (band === "radio") {
+    const step = extent / (jetTableSize - 1);
+    const table = new Float32Array(jetTableSize ** 2);
+    for (let row = 0; row < jetTableSize; row++) {
+      for (let column = 0; column < jetTableSize; column++) {
+        const value = integral(column * step, row * step);
+        // Keep log interpolation finite in the discarded exponential tail.
+        table[row * jetTableSize + column] = value > 0 ? Math.log(value) : -(extent ** 3);
       }
-      table.set([...xyzToLinearRGB([x, y, z]), 0], row * 4);
     }
+    return table;
   }
-  if (!table.every(Number.isFinite)) {
-    throw new RangeError("The jet spectrum exceeds GPU storage.");
+
+  // Resolve the vacuum edge once for all wavelengths of the color integral.
+  const count = 1024;
+  const edge = Float64Array.from({ length: count + 1 }, (_, i) =>
+    integral((extent * i) / count, 0),
+  );
+  const cumulative = (x: number) => {
+    if (x >= extent ** 3) {
+      return 1;
+    }
+    const root = Math.cbrt(x);
+    const t = (root * count) / extent;
+    const i = Math.min(Math.floor(t), count - 1);
+    const left = edge[i] ?? NaN,
+      right = edge[i + 1] ?? NaN;
+    return x * root * (left + (right - left) * (t - i));
+  };
+  const table = new Float32Array(jetTableSize * 3);
+  for (let row = 0; row < jetTableSize; row++) {
+    const ratio = Math.exp(-10 + (20 * row) / (jetTableSize - 1));
+    let x = 0,
+      y = 0,
+      z = 0;
+    for (const [i, match] of cie1931.entries()) {
+      const wavelength = 360 + i;
+      const frequency = (speedOfLight * 1e9) / wavelength;
+      const end = i === 0 || i === cie1931.length - 1 ? 0.5 : 1;
+      const factor =
+        (end / (wavelength * ratio)) * cumulative((frequency / visibleFrequency) * ratio);
+      x += factor * match[0];
+      y += factor * match[1];
+      z += factor * match[2];
+    }
+    table.set(xyzToLinearRGB([x, y, z]), row * 3);
   }
-  return { data: table, scale };
+  return table;
 }

@@ -85,14 +85,7 @@ export function bindNavigation(
     },
     options,
   );
-  const release = ({ pointerId }: PointerEvent) => {
-    pointers.delete(pointerId);
-    if (canvas.hasPointerCapture(pointerId)) {
-      canvas.releasePointerCapture(pointerId);
-    }
-  };
-  canvas.addEventListener("pointerup", release, options);
-  canvas.addEventListener("pointercancel", release, options);
+  // Both pointerup and pointercancel release capture automatically.
   canvas.addEventListener(
     "lostpointercapture",
     ({ pointerId }) => pointers.delete(pointerId),
@@ -125,16 +118,18 @@ export function bindNavigation(
     { signal, passive: false },
   );
   const pressed = new Set<string>();
-  let movement = 0;
+  let movement: number | undefined;
   let previousTime: number | undefined;
   const stop = () => {
     pressed.clear();
-    cancelAnimationFrame(movement);
-    movement = 0;
+    if (movement !== undefined) {
+      cancelAnimationFrame(movement);
+      movement = undefined;
+    }
     previousTime = undefined;
   };
   const advance = (now: number) => {
-    movement = 0;
+    movement = undefined;
     if (getMode() !== "free" || pressed.size === 0) {
       stop();
       return;
@@ -183,9 +178,7 @@ export function bindNavigation(
       if (getMode() === "free" && ["w", "a", "s", "d", "q", "e"].includes(key)) {
         event.preventDefault();
         pressed.add(key);
-        if (!movement) {
-          movement = requestAnimationFrame(advance);
-        }
+        movement ??= requestAnimationFrame(advance);
         return;
       }
       switch (event.key) {

@@ -2,16 +2,11 @@ import { describe, expect } from "vitest";
 
 import { compileShader } from "../../src/gpu/device.ts";
 import { createBloom } from "../../src/gpu/imaging/bloom.ts";
-import frameSource from "../../src/gpu/wgsl/imaging/frame.wgsl?raw";
-import fullscreen from "../../src/gpu/wgsl/imaging/fullscreen.wgsl?raw";
-import radiation from "../../src/gpu/wgsl/imaging/radiation.wgsl?raw";
-import displaySource from "../../src/gpu/wgsl/passes/present.wgsl?raw";
-import stars from "../../src/gpu/wgsl/passes/stars.wgsl?raw";
-import stellar from "../../src/gpu/wgsl/sources/stars.wgsl?raw";
+import { opticalFrameLanes } from "../../src/gpu/optics/frame.ts";
+import { starsSource } from "../../src/gpu/optics/shaders.ts";
+import presentation from "../../src/gpu/wgsl/passes/present.wgsl?raw";
 import { referenceBloom } from "../reference/bloom.ts";
 import { test, readPixels, computeReadback } from "./compute.ts";
-
-const presentation = `${fullscreen}\n${displaySource}`;
 
 test("stellar footprints preserve smooth lensing and exclude neighboring image branches", async () => {
   const cases = [
@@ -37,13 +32,16 @@ test("stellar footprints preserve smooth lensing and exclude neighboring image b
     domains[row * 12 + 8] = rightDomain;
   }
   const result = await computeReadback(
-    `${frameSource}\n${radiation}\n${stellar}\n${stars}
+    `${Object.values(starsSource).join("\n")}
     @group(0) @binding(1) var<storage, read_write> output: array<vec4f>;
     @compute @workgroup_size(1) fn check(@builtin(global_invocation_id) id: vec3u) {
       let center = vec4f(0, 0, 1, 1);
-      output[id.x] = vec4f(arrival_difference(vec2i(1, i32(id.x)), vec2i(1, 0), center, vec4i(0), optical_frame.sampling.x), 1);
+      let order = optical_frame.sampling.x;
+      let left = arrival_neighbor(vec2i(0, i32(id.x)), center, vec4i(0), order);
+      let right = arrival_neighbor(vec2i(2, i32(id.x)), center, vec4i(0), order);
+      output[id.x] = vec4f(arrival_difference(left.chord, right.chord), 1);
     }`,
-    new Float32Array(72),
+    new Float32Array(opticalFrameLanes),
     cases.length * 4,
     cases.length,
     [],
@@ -160,11 +158,9 @@ describe("Display conversion", () => {
         (buffer) => buffer.destroy(),
       );
       const pixels = new Float16Array([
-        0, 0, 0, 1, 16, 16, 16, 1, 4, 0, 0, 1, -0.5, 4, 0, 1, 0, 0, 0, 0, 1, 2, 3, 0.5,
+        0, 0, 0, 1, 2, 2, 2, 4, 4, 0, 0, 1, -0.5, 4, 0, 1, 0, 0, 0, 0, 1, 2, 3, 0.5,
       ]);
       device.queue.writeTexture({ texture: input }, pixels, { bytesPerRow: 48 }, [6, 1]);
-      // Minus two exposure stops turns input 16 into linear intensity 4.
-      device.queue.writeBuffer(uniform, 0, new Float32Array([0.25, peak, 0, 0, 1, 1, 1, 0]));
       const module = await compileShader(device, presentation, "presentation-test");
       const pipeline = await device.createRenderPipelineAsync({
         layout: "auto",
@@ -175,31 +171,40 @@ describe("Display conversion", () => {
         layout: pipeline.getBindGroupLayout(0),
         entries: [
           { binding: 0, resource: input.createView() },
-          { binding: 1, resource: device.createSampler() },
+          { binding: 1, resource: input.createView() },
           { binding: 2, resource: { buffer: uniform } },
-          { binding: 3, resource: input.createView() },
         ],
       });
-      const encoder = device.createCommandEncoder();
-      const pass = encoder.beginRenderPass({
-        colorAttachments: [
-          {
-            view: output.createView(),
-            loadOp: "clear",
-            storeOp: "store",
-            clearValue: [0, 0, 0, 1],
-          },
-        ],
-      });
-      pass.setPipeline(pipeline);
-      pass.setBindGroup(0, bindings);
-      pass.draw(3);
-      pass.end();
-      device.queue.submit([encoder.finish()]);
-      const encoded = await readPixels(device, output);
-      const linear = Array.from(encoded, (value) =>
-        value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4,
-      );
+      async function draw(diagnostic: boolean) {
+        device.queue.writeBuffer(
+          uniform,
+          0,
+          new Float32Array([0.25, peak, 0, Number(diagnostic), 1, 1, 1, 0]),
+        );
+        const encoder = device.createCommandEncoder();
+        const pass = encoder.beginRenderPass({
+          colorAttachments: [
+            {
+              view: output.createView(),
+              loadOp: "clear",
+              storeOp: "store",
+              clearValue: [0, 0, 0, 1],
+            },
+          ],
+        });
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, bindings);
+        pass.draw(3);
+        pass.end();
+        device.queue.submit([encoder.finish()]);
+        const encoded = await readPixels(device, output);
+        const linear = Array.from(encoded, (value) =>
+          value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4,
+        );
+        return { encoded, linear };
+      }
+      const { encoded, linear } = await draw(false);
+      // The exponent restores 2 × 2³, then minus two exposure stops give linear intensity 4.
       expect(linear.slice(0, 3)).toEqual([0, 0, 0]);
       for (const channel of linear.slice(4, 7)) {
         expect(channel).toBeCloseTo((4 * peak) / (peak + 4), 2);
@@ -243,7 +248,10 @@ describe("Display conversion", () => {
         expect(encoded[pixel * 4 + 3]).toBe(1);
       }
       expect(Array.from(encoded).every(Number.isFinite)).toBe(true);
-      expect([encoded[3], encoded[7], encoded[11], encoded[15]]).toEqual([1, 1, 1, 1]);
+      // Replace only the missing half of pixel 5 with the diagnostic marker.
+      const diagnostic = await draw(true);
+      const markedRed = 0.82246197 * 1.5 + 0.17753803 * 2.02;
+      expect(diagnostic.linear[20]).toBeCloseTo(markedRed, 2);
     },
   );
 });
@@ -254,7 +262,7 @@ describe("Scattered highlights", () => {
   }) => {
     using owned = new DisposableStack();
 
-    const bloom = owned.adopt(await createBloom(device), (value) => value.dispose());
+    const bloom = owned.adopt(await createBloom(device), (value) => value.clear());
     async function filter(width: number, height: number, pixels: Float16Array) {
       using frame = new DisposableStack();
       const source = frame.adopt(
@@ -286,13 +294,12 @@ describe("Scattered highlights", () => {
       }
       // oxlint-disable-next-line no-await-in-loop
       const result = await filter(width, height, pixels);
-      for (let i = 0; i < result.data.length; i += 4) {
-        expect(Array.from(result.data.subarray(i, i + 4))).toEqual([0.25, 0.5, 1, 1]);
-      }
+      const expected = [0.25, 0.5, 1, 1];
+      expect(result.data.every((value, i) => value === expected[i % 4])).toBe(true);
     }
     for (const phase of [0, 1]) {
       const pixels = new Float16Array(512 * 512 * 4);
-      pixels.set([1024, 512, 256, 1], (256 * 512 + 256 + phase) * 4);
+      pixels.set([1024, 512, 256, 12], (256 * 512 + 256 + phase) * 4);
       // oxlint-disable-next-line no-await-in-loop
       const result = await filter(512, 512, pixels);
       let flux = 0;
@@ -301,7 +308,9 @@ describe("Scattered highlights", () => {
       for (let y = 0; y < result.height; y++) {
         for (let x = 0; x < result.width; x++) {
           const value = result.data[(y * result.width + x) * 4] ?? NaN;
-          expect(Number.isFinite(value) && value >= 0).toBe(true);
+          if (!Number.isFinite(value) || value < 0) {
+            throw new Error(`Invalid bloom value ${value} at (${x}, ${y}), phase ${phase}`);
+          }
           flux += value * 4;
           centroid += value * 4 * (2 * x + 1);
           if (Math.abs(2 * x + 1 - 256.5 - phase) > 8) {
@@ -309,13 +318,14 @@ describe("Scattered highlights", () => {
           }
         }
       }
-      expect(Math.abs(flux / 1024 - 1)).toBeLessThan(0.005);
+      expect(Math.abs(flux / 2 ** 21 - 1)).toBeLessThan(1e-5);
       expect(Math.abs(centroid / flux - (256.5 + phase))).toBeLessThan(0.05);
       expect(halo).toBeGreaterThan(0);
     }
     // Nonconstant inputs exercise fractional texel phases, clamped edges, and thin targets.
     for (const [width, height] of [
       [31, 17],
+      [151, 87],
       [17, 1],
       [1, 19],
     ] as const) {
@@ -325,10 +335,11 @@ describe("Scattered highlights", () => {
       const expected = referenceBloom(width, height, pixels);
       // oxlint-disable-next-line no-await-in-loop
       const actual = await filter(width, height, pixels);
+      let error = 0;
       for (const [index, value] of actual.data.entries()) {
-        // This tolerance covers the fixture's f16 targets and hardware interpolation differences.
-        expect(Math.abs(value - (expected.data[index] ?? NaN))).toBeLessThan(0.025);
+        error = Math.max(error, Math.abs(value - (expected.data[index] ?? NaN)));
       }
+      expect(error).toBeLessThan(2e-5);
     }
   });
 });

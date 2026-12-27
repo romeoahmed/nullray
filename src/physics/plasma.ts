@@ -1,3 +1,4 @@
+import { chartPrimitives } from "./atlas.ts";
 import type { KerrGeometry } from "./geometry.ts";
 
 /**
@@ -73,4 +74,67 @@ export function heatingProfile(plasma: Plasma): HeatingProfile | null {
     contrast: Math.fround(plasma.heating),
     frequency: Math.fround(1.5 / plasma.radius ** 1.5),
   };
+}
+
+/** Local unheated cutoff and the coefficients of T/T₀ at a single observer event. */
+export interface DetectorPlasma {
+  readonly background: number;
+  readonly minimum: number;
+  readonly modulation: number;
+  /** Sixfold phase in the ingoing chart at zero time in the observer chart. */
+  readonly phase: number;
+}
+
+/**
+ * Prepare the all-phase density bound and the heated launch phase together.
+ *
+ * @remarks
+ * Requires the validated heated annulus outside the ergoregion. A moving
+ * observer needs a new result at its next endpoint. The chart shift includes
+ * both longitude and null time. The epoch itself is reduced at frame time.
+ *
+ * @returns Local coefficients or `undefined` for a singular chart conversion.
+ */
+export function detectorPlasma(
+  geometry: KerrGeometry,
+  profile: PlasmaProfile,
+  heat: HeatingProfile | null,
+): DetectorPlasma | undefined {
+  const background = plasmaCutoff(profile, geometry);
+  const { radius, inclination, azimuth, chart } = geometry.point;
+  if (!heat || radius <= heat.inner || radius >= heat.outer) {
+    return { background, minimum: 1, modulation: 0, phase: 0 };
+  }
+  const s = (radius - heat.inner) / (heat.outer - heat.inner);
+  const strength = 64 * heat.contrast * (s * (1 - s)) ** 3;
+  const harmonic = Math.sin(inclination) ** 6;
+  let phase = 6 * azimuth + 2 * Math.PI * s;
+  if (chart === "outgoing") {
+    const shift = chartPrimitives(geometry.space, radius);
+    if (!shift) {
+      return undefined;
+    }
+    phase += 2 * (6 * shift[0] - heat.frequency * shift[1]);
+  }
+  return {
+    background,
+    minimum: 1 + 0.5 * strength * (1 - harmonic),
+    modulation: strength * harmonic,
+    phase,
+  };
+}
+
+/**
+ * Squared refractive index and effective radial amplitude at launch.
+ * Evaluate above the validated temperature minimum to retain positive,
+ * nearly cut-off momenta before rounding the two outputs to f32.
+ */
+export function detectorDispersion(
+  detector: DetectorPlasma,
+  profile: PlasmaProfile,
+  heatingPhase: number,
+): readonly [indexSquared: number, amplitude: number] {
+  const { minimum, modulation, phase, background } = detector;
+  const ratio = minimum + modulation * Math.cos(0.5 * (phase - heatingPhase)) ** 2;
+  return [(ratio - background) / ratio, profile.amplitude / ratio];
 }

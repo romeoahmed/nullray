@@ -1,51 +1,80 @@
-# Implementation and coverage ledger
+# Implementation and coverage
 
-This page maps production capabilities to executable checks and open coverage. A listed test is not evidence of a completed run; passing finite cases does not establish domain completeness.
+Nullray traces light through a fixed Kerr–Newman geometry. An endpoint tells you where the ray stopped. Material along the way can contribute light before that point. The [inspector](../design/experience.md#inspect-a-direction) reports these separately.
 
-## Capability status
+A photograph counts missing and extended-range samples. Zero missing weight means every scheduled sample returned a result. It says nothing about unsampled features, trajectory error or how well the matter model describes a real system.
 
-| Capability         | Implemented scope                                                                                                             | Limit on the claim                                                                  |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| Kerr–Newman optics | Horizon-regular neutral ray tracing, signed radius, charged circular emitters and physical observers                          | Finite f32 integration with unresolved work; not a field-equation solver            |
-| Horizon topology   | Horizon/stationary-limit classification, ring detection in supported events, block continuation and signed infinity endpoints | No complete maximal-atlas certification or generic simultaneous-event proof         |
-| Other domains      | Interior/white-hole/exterior-copy bookkeeping and negative-radius ends with independent illumination                          | Mathematical source boundaries; not an astrophysical traversal prediction           |
-| Polarization       | Vacuum WP endpoint transport, Milne I/Q/U and linear analyzers                                                                | Degenerate screens incomplete; no magnetized or plasma polarization transport       |
-| Disk and jets      | Neutral thin-disk flux shape, prescribed finite atmosphere and synchrotron outflow                                            | No GRMHD, dynamical launching, multiple scattering or self-absorption               |
-| Refraction         | Stationary separable density and a time-dependent heated annulus at one frequency                                             | Monochrome preview; no catalogue stars or broadband dispersion                      |
-| Image formation    | Direct quadrature, diffuse mips, local stellar footprints and retained missing weights                                        | Nonlinear stellar flux, missed subpixel images and extreme f16 saturation unbounded |
-| Interaction        | Native/fixed/Auto raster modes, worker scheduling, bookmarks, inspection and PNG export                                       | Native speed and physical-display HDR depend on the environment                     |
+## Geometry and motion
 
-## Executable contracts
+### Horizons and source identity
 
-| Area                        | Checks                                                                                                                                         | Meaning                                                                                                                                                                                        |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Geometry and observers      | [CPU relativity](../../tests/cpu/relativity.test.ts)                                                                                           | Metric/BL agreement, orthonormal frames, independent Hamiltonian trajectories, generated light-cone/metric-inverse properties, proper-time motion, analytic principal and bifurcation families |
-| Native trajectories         | [GPU relativity](../../tests/gpu/relativity.test.ts)                                                                                           | Quantized observer/Carter/WP data, plasma trajectories, image radiance, source-domain continuation and the Schwarzschild critical boundary                                                     |
-| Coupled input state         | [Scene](../../tests/cpu/scene.test.ts), [session](../../tests/cpu/session.test.ts)                                                             | Atomic validation, camera/worldline independence, navigation, appearance boundaries and schema-1 round trips                                                                                   |
-| Spectral sources            | [CPU sources](../../tests/cpu/sources.test.ts), [GPU radiation](../../tests/gpu/radiation.test.ts)                                             | Charged emitters, disk flux, CIE integration, frequency shifts, finite-cutoff synchrotron and material continuity                                                                              |
-| GPU-generated sky and stars | [GPU sources](../../tests/gpu/sources.test.ts)                                                                                                 | Scalar lattice agreement, independent diffuse cube/mip flux and stellar tree queries versus direct sums                                                                                        |
-| Source exclusion            | [Barriers](../../tests/gpu/barriers.test.ts)                                                                                                   | Generated and boundary radial signs against exact dyadic arithmetic; distinct source-free, disk, singular and asymptotic outcomes                                                              |
-| Heated refraction           | [Heating](../../tests/gpu/heating.test.ts)                                                                                                     | Cartesian gradients versus independent finite differences in both regular charts; production transfer changes with heating and epoch                                                           |
-| Photograph and display      | [Sampling](../../tests/gpu/sampling.test.ts), [imaging](../../tests/gpu/imaging.test.ts)                                                       | Generated HDR direct-sum/partial-weight properties, coverage reduction, bloom, color conversion and local stellar gradients                                                                    |
-| GPU ownership               | [Device failures](../../tests/gpu/device.test.ts), [sampling](../../tests/gpu/sampling.test.ts)                                                | Native validation/loss reporting, intentional teardown, and independent histories sharing pipelines                                                                                            |
-| Sampling and raster policy  | [Quadrature](../../tests/cpu/sampling.test.ts), [resolution](../../tests/cpu/resolution.test.ts), [worker](../../tests/browser/worker.test.ts) | Pixel coverage/affine integration, exact fixed scales, explicit Auto policy, bounded settling and native export                                                                                |
-| Browser ownership           | [App](../../tests/browser/app.test.ts), [preferences](../../tests/browser/preferences.test.ts), [worker](../../tests/browser/worker.test.ts)   | Controls, focus, local persistence/media, canvas remount, worker lifetime, current-revision export and photographic state                                                                      |
+The [horizon classification](../physics/spacetime.md#horizons-stationary-limits-and-singularities) applies to the uploaded f32 parameters. [Exact dyadic comparisons](../../tests/cpu/relativity.test.ts) include spin 1 and charge $2^{-27}$. The pair $(0.6,0.8)$ rounds to a horizonless geometry. [GPU trajectories](../../tests/gpu/relativity.test.ts) retain that exterior through negative radius. Entered decimal values and the uploaded geometry can differ.
 
-The [inner-horizon](../../tests/regressions/inner-horizon-reflection.json) and [material-tail](../../tests/regressions/material-empty-tail.json) fixtures preserve concrete failures with inputs/provenance. Checks assert physical destination and retained light, not screenshots or timings.
+[Chart changes](../numerics/geodesics.md) preserve the current block. A horizon crossing can change it. The following checks distinguish these events.
 
-Analytic cases include zero-energy Schwarzschild free fall and rotating charged bifurcation motion. Generic polarization checks integrate the connection independently. Analyzer complements recover stored I; thin jet tests check density scaling.
+- [Principal rays and free fall](../../tests/cpu/relativity.test.ts) cross horizons. [Axial jet transfer](../../tests/gpu/relativity.test.ts) covers entry into the exterior and the source in one step.
+- [GPU trajectories](../../tests/gpu/barriers.test.ts) cover two zero-energy bifurcations, both signs of radius in the [barrier proof](../numerics/geodesics.md#source-exclusion-and-analytic-endpoints), the final Schwarzschild arc and [charged spherical turns](../numerics/geodesics.md#spherical-singularity-and-turning-points) in vacuum and plasma.
+- [Equatorial returns](../../tests/gpu/critical.test.ts) probe both signs of $P(r_-)$ at $a=0.5$, $q=0.75$. The turn lies about $1.1\times10^{-9}M$ below the inner horizon. With $a=0.96$ and $q=0.28$ rounded to f32, the horizons are distinct and the returns span more than $20\,000M$. [Independent quadrature](../../tests/reference/lensing.ts) checks radius, longitude and chart time at the turn, then longitude and time at the next infinity.
+- [Source visibility](../../tests/gpu/visibility.test.ts) follows five rays through the interior to exterior −1. Two pick up disk light when that exterior is illuminated.
 
-## Open coverage
+Only selected continuations have analytic checks. General horizon-critical motion, simultaneous events and direct placement on a bifurcation sphere remain open. The [extended geometry](../physics/spacetime.md#analytic-extension-versus-implemented-atlas) cannot predict stable passage through the interior of an astrophysical black hole.
 
-- General horizon-critical families beyond the exact implemented $E=0$, $aL=0$ continuation; direct observer placement on bifurcation spheres; simultaneous or ambiguous events.
-- Exact horizon intersections beyond accepted-step brackets, critical-image positions, image derivatives and full combined-domain convergence.
-- Nonlinear stellar-image completeness and caustic-resolved integrated flux. Local tree/kernel checks do not prove these properties.
-- General degenerate vacuum polarization screens, polarization in refracting plasma, broadband refraction, magnetized transfer, self-absorption and fluid evolution.
-- Broader source/observer combinations, time-dependent image convergence and physical-display HDR behavior.
-- Structured-disk column normalization, proper-height accuracy away from the equator, thin/volume boundary differences, jet and surface-noise aliasing.
-- Mixed thermal/jet normalization in the plasma preview; it is not a calibrated brightness-temperature image.
-- Extreme-radiance saturation and Stokes consistency through separate f16 clamps. A resolved sample is not necessarily unsaturated.
+### Observer motion and capture
 
-Budget exhaustion stays unresolved. Darkness, proven source exclusion and singularity termination are distinct. [Validation methods](methods.md) defines the evidence needed to change this ledger.
+[Observer frames](../physics/observers.md) transform momenta and carry a gyroscope. [CPU tests](../../tests/cpu/relativity.test.ts) check local normalization, circular precession and an inclined trajectory in charged spacetime against the metric connection. [GPU launches](../../tests/gpu/relativity.test.ts) cover axes, horizons and launches with negative Killing energy. Camera navigation supplies no physical acceleration.
 
-[Visual tests](../../tests/visual/acceptance.test.ts) check capture completion and save artifacts; they do not provide a pixel-similarity gate or replace manual review.
+The [vacuum capture guide](../physics/spacetime.md#vacuum-critical-curve) requires a supported exterior. [Spherical limits and double roots](../../tests/cpu/relativity.test.ts), a [magnified limb](../../tests/cpu/scene.test.ts) and [rays straddling the curve](../../tests/gpu/critical.test.ts) cover static, moving and falling observers. The tests include the charged spherical limit, signed Mino intervals and an unresolved exact orbit.
+
+In extremal Kerr, [independent radial and polar quadrature](../../tests/reference/lensing.ts) checks the turn, crossing count, time and final direction from each recorded launch. Equatorial probes cover both sides of the horizon branch, both spin signs, the middle of the arc and both triple-root joins.
+
+Two more equatorial launches straddle a nearby outer double root. On the tested adapter, one ray enters the throat, turns outside the horizon and crosses the equator 271 times in total. The other reaches the next exterior after 533 crossings. [Source clock tests](../../tests/gpu/radiation.test.ts) cover large signed chart delays.
+
+The [throat chart](../numerics/geodesics.md#extremal-kerr-throat) requires a source-free region. Near the triple-root joins, radial error can shift the exit direction even for resolved rays.
+
+The [extremal mask tests](../../tests/gpu/barriers.test.ts) distinguish a critical asymptote from a turn less than a trillionth of a mass unit outside the horizon. They also perturb an exterior double root by $\pm2^{-55}$ in the low Carter term and check capture, escape and the unresolved orbit separately. The [direct sign test](../numerics/geodesics.md#vacuum-capture-mask) classifies the stored launch. It supplies neither a trajectory nor an error bound on the camera projection. Finite offsets cannot establish convergence on the critical curve or throughout an extremal throat.
+
+## Sources and radiation
+
+### Disk and polarized transfer
+
+[Disk flux and temperature](../physics/emission.md#disk-emission) respond to spin, charge, mass and accretion rate. [Source tests](../../tests/cpu/sources.test.ts) compare the zero-torque profile with a closed Kerr solution, check convergence in charged geometries and recover mass scaling. [Shader tests](../../tests/gpu/radiation.test.ts) compare frequency with metric contraction and thermal color with direct spectral integration.
+
+The [returning rays](../../tests/gpu/critical.test.ts) graze disk edges at $14\,M$ in Schwarzschild and $24\,M$ in Kerr–Newman. An [independent calculation](../../tests/reference/lensing.ts) integrates the Boyer–Lindquist Hamiltonian from each recorded launch and locates the equator after the radial turn. The tests compare radius, ingoing time and frequency ratio. Moving the edges inward by $0.00015\,M$ and $0.001\,M$ respectively exposes the sky.
+
+Three [foreground rays](../../tests/gpu/visibility.test.ts) cross the disk and reach infinity. With the sky dark, they must retain disk light and partial transmission through the empty tail.
+
+The steady disk is thin and smooth. The adjustable disk prescribes structure, thickness and optical depth. Neither model evolves a fluid or follows returning radiation.
+
+[Camera screens](../physics/transport.md) share a polarization basis. [Connection transport](../../tests/cpu/relativity.test.ts) checks vacuum polarization. [GPU transfer](../../tests/gpu/transfer.test.ts) covers slab composition, faint transmission, the location of peak emission, a structured column over a cohort cycle, near-equatorial incidence, principal rays and the unpolarized axial limit. Two nearly tangent rays start one ulp outside the outer edge and pass on opposite sides of it. A [five-ulp step](../../tests/gpu/heating.test.ts) checks event order in both flows. General degeneracies can remain unresolved. The model includes only linear polarization in vacuum. It omits Faraday rotation, circular polarization and multiple scattering between sources.
+
+### Plasma
+
+[Refraction](../physics/plasma.md) and the emission law use one frequency in a prescribed, unmagnetized medium.
+
+- [Scene validation](../../tests/cpu/scene.test.ts) checks propagation throughout the heating cycle. [Detector and heating tests](../../tests/gpu/heating.test.ts) cover near-cutoff launch momenta, nearby disk edges, periodic replay and the first exit from the annulus. The tests compare radial force and torque with finite differences in both charts. The event guard flags two crossings hidden between equal endpoints. Two transits and a ray that turns near $10.89\,M$ are compared with the [independent reference](../../tests/reference/heated.ts).
+- [Independent trajectories](../../tests/gpu/relativity.test.ts) and [a separable circular orbit](../../tests/gpu/critical.test.ts) check bending and tangential launch. [Material tests](../../tests/gpu/transfer.test.ts) cover a turn inside a column and a grazing surface hit. [Spectral tests](../../tests/gpu/radiation.test.ts) check Razin suppression and a near-comoving ray at $r=1+2^{-13}$ in extremal Kerr. This local test compares the projected momentum with the scalar dispersion law. Reversing the radial velocity together with the chart sign keeps the emitted frequency, rest-frame momentum magnitude and relative disk phase rate unchanged. The test makes no assumption about visibility from a distant camera.
+
+Rays indistinguishable from a critical orbit at optical precision can remain unresolved. Dense, strongly heated annuli can retain rays for thousands of steps. The finite work budget leaves their weight missing. The exit of a long orbit can be sensitive to small integration errors. This mode omits broadband propagation, catalogue stars, polarized transport and jet self-absorption.
+
+### Stellar images
+
+[Local sky maps](../numerics/sky.md) estimate flux near caustics. [Source tests](../../tests/gpu/sources.test.ts) compare tree queries with direct sums, measure the combined flux of 256 companions each too faint to affect the primary alone and integrate both arms of a rotated fold and a narrow oblique fold. [Footprint tests](../../tests/gpu/imaging.test.ts) separate neighboring branches.
+
+[Schwarzschild image tests](../../tests/gpu/lensing.test.ts) compare [projected stars](../numerics/stellar-lens.md) with an [independent bending integral](../../tests/reference/lensing.ts).
+
+- A static observer sees primary rings of radii 5, 5.5 and 9.94 px at selected offsets up to 64 µrad. The detector includes a row in the orbital plane. A catalogue of 4097 coincident stars exercises [cooperative accumulation](../engineering/shaders.md#wide-stellar-footprints).
+- The outward image remains separate from the $2\pi$ ring. Aperture sums cover $2\pi$ and $3\pi$ rings and separated arcs, the flux and centroid of two off-axis pairs across the table join and a star near the camera plane that once produced a false streak.
+- A moving detector checks image positions, projected areas and frequencies against independent aberration and periapsis quadrature.
+
+A finite sweep range omits fainter images. The [foreground approximation](../numerics/stellar-lens.md#detector-response-at-the-shadow) can shift a centroid near the shadow in **Image**. Subtracting a bright diffuse background after f16 storage can obscure a weak star. Cusps, overlapping branches, small rings and convergence during general camera motion need further measurements.
+
+## Image and application
+
+The [disk filter](../numerics/image-formation.md#filtering-the-disk) approximates unresolved structure. Fine filaments can still flicker in motion. In optically thick columns, a small quadrature change can move the [stopping point](../numerics/geodesics.md#result-semantics) from infinity to numerical opacity. On an adapter that flushes subnormals, this can happen near optical depth $126\ln 2\simeq87.34$. The foreground survives in either case.
+
+- [Detector tests](../../tests/gpu/sampling.test.ts) check signed Stokes accumulation, missing weights, distinct intensity and polarization exponents after sky addition and analyzer output. They compare a 64-sample sequence traced one offset at a time with interleaved batches across tile seams. They also check analyzer output across the boundaries of a tiled live frame. [Image tests](../../tests/gpu/imaging.test.ts) cover bloom, color and highlights. A fixed 64-sample photograph has no general error bound.
+- [Scene](../../tests/cpu/scene.test.ts) and [session](../../tests/cpu/session.test.ts) tests cover fixed disk edges, [ISCO tracking](../physics/emission.md#extremal-inner-edges) including the extremal radii $4$ and $9\,M$, camera-only changes and atomic view restoration. A command model checks accepted and rejected edits against replay. [Browser checks](../../tests/browser/app.test.ts) cover coordinate velocity after a chart change, picking, comparison, keyboard focus, narrow layouts and preservation of completed samples.
+- [Device](../../tests/gpu/device.test.ts), [worker](../../tests/browser/worker.test.ts) and [preference](../../tests/browser/preferences.test.ts) tests exercise recovery, revisions, zero-size suspension, remounting, local audio and saved views. [Resolution policy](../../tests/cpu/resolution.test.ts) has separate checks. Speed and memory limits depend on the hardware.
+- [Production checks](../../tests/visual/acceptance.test.ts) cover both presets at 960 × 600 by default and [3840 × 2160 on request](methods.md#image-and-interface-acceptance). They verify 8-bit Display P3 downloads, thumbnail contrast and color, sample reports and reloaded views. The [Classic disk](../media/classic-disk.json) and [Blue accretion flow](../media/blue-accretion-flow.json) records each report 64 samples per pixel with no missing weight at 4K. These SDR checks cannot establish physical HDR brightness, display calibration or smooth animation.
+
+See [validation methods](methods.md) for how to rerun the checks and interpret the comparisons.

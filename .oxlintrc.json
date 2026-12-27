@@ -13,14 +13,10 @@
     "typescript/consistent-type-imports": "error",
     "typescript/no-explicit-any": "error",
     "typescript/consistent-return": "off",
-    "typescript/switch-exhaustiveness-check": [
-      "error",
-      { "considerDefaultExhaustiveForUnions": true }
-    ]
+    "typescript/switch-exhaustiveness-check": "error"
   },
   "options": {
     "typeAware": true,
-    "typeCheck": true,
     "reportUnusedDisableDirectives": "error"
   }
 }

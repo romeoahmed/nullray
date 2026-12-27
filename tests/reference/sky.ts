@@ -1,11 +1,11 @@
 import { dot, normalize } from "../../src/physics/vector.ts";
 import type { Vec3 } from "../../src/physics/vector.ts";
-import { createNoiseVolume, sampleNoise } from "./structure.ts";
+import { sampleNoise } from "./structure.ts";
 
 /** Power-of-two encoding keeps dim spectral coefficients above half-float underflow. */
-export const skyCoefficientScale = 1024;
+const skyCoefficientScale = 1024;
 
-export interface SkyLevel {
+interface SkyLevel {
   readonly size: number;
   /** Six RGBA faces in WebGPU cube order; RGB hold spectral coefficients × skyCoefficientScale, not colors. */
   readonly data: Float16Array<ArrayBuffer>;
@@ -46,7 +46,7 @@ const faces: readonly (readonly [Vec3, Vec3, Vec3])[] = [
 ];
 
 /** Unit direction in a WebGPU cube face chart; u and v locate the projected face. */
-export function cubeDirection(face: number, u: number, v: number): Vec3 {
+function cubeDirection(face: number, u: number, v: number): Vec3 {
   const axes = faces[face];
   if (!axes) {
     throw new RangeError("A cube face index must lie between zero and five.");
@@ -107,7 +107,6 @@ export function createSkyMap(size = 256): readonly SkyLevel[] {
     Math.cos(poleDec) * Math.sin(poleRA),
     Math.sin(poleDec),
   ];
-  const noise = createNoiseVolume();
   for (let face = 0; face < 6; face++) {
     for (let y = 0; y < size; y++) {
       for (let x = 0; x < size; x++) {
@@ -118,13 +117,12 @@ export function createSkyMap(size = 256): readonly SkyLevel[] {
         );
         const latitude = dot(direction, galacticNormal);
         const [nx, ny, nz] = direction;
-        const warp = sampleNoise(noise, 5 * nx, 5 * ny, 5 * nz);
+        const warp = sampleNoise(5 * nx, 5 * ny, 5 * nz);
         let clouds = 0;
         let frequency = 12;
         let weight = 0.6;
         for (let octave = 0; octave < 5; octave++) {
-          clouds +=
-            weight * sampleNoise(noise, frequency * nx + warp, frequency * ny, frequency * nz);
+          clouds += weight * sampleNoise(frequency * nx + warp, frequency * ny, frequency * nz);
           frequency *= 2;
           weight *= 0.6;
         }

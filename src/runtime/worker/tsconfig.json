@@ -1,7 +1,8 @@
 {
   "extends": "../../../tsconfig.json",
   "compilerOptions": {
-    "types": ["vite/client", "@types/webworker"]
+    "lib": ["ESNext", "WebWorker"],
+    "types": ["vite/client"]
   },
-  "include": ["main.ts"]
+  "include": ["*.ts"]
 }

@@ -2,5 +2,6 @@
 
 @import url("./styles/theme.css");
 @import url("./styles/layout.css");
+@import url("./styles/panels.css");
 @import url("./styles/controls.css");
 @import url("./styles/preferences.css");

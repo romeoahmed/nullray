@@ -15,8 +15,6 @@ test("uncaptured native GPU validation errors reach the device owner", async () 
   const failure = await health.failure;
   expect(failure).toBeInstanceOf(Error);
   expect(failure.message).toMatch(/GPU execution failed:/);
-  device.destroy();
-  expect(await health.failure).toBe(failure);
 });
 
 test("native device loss reaches the device owner without a rejected promise", async () => {

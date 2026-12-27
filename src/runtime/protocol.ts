@@ -1,8 +1,9 @@
+import type { DeviceProfile } from "../gpu/device.ts";
 import type { Coverage } from "../gpu/imaging/coverage.ts";
 import type { RayPath } from "../physics/ray-path.ts";
 import type { SourceAppearance } from "../scene/appearance.ts";
 import type { Presentation } from "../scene/presentation.ts";
-import type { SceneInput } from "../scene/scene.ts";
+import type { Scene } from "../scene/scene.ts";
 import type { Motion, Resolution } from "../scene/session.ts";
 
 /**
@@ -10,7 +11,8 @@ import type { Motion, Resolution } from "../scene/session.ts";
  *
  * @remarks
  * Updates carry complete presentation/runtime intent but may omit unchanged
- * scene/appearance inputs. Width/height are native device-pixel dimensions;
+ * prepared scene/appearance records after the first update. Structured cloning
+ * copies disk data without detaching it. Width/height are native device pixels;
  * inspection points are normalized image coordinates. Only initialization
  * transfers an OffscreenCanvas; no GPU handles cross the boundary.
  */
@@ -19,7 +21,7 @@ export type RenderRequest =
   | {
       readonly type: "update";
       readonly revision: number;
-      readonly scene?: SceneInput;
+      readonly scene?: Scene;
       readonly appearance?: SourceAppearance;
       readonly presentation: Presentation;
       readonly motion: Motion;
@@ -31,10 +33,11 @@ export type RenderRequest =
       /** A restore starts a new emission epoch; ordinary controls retain the worker clock. */
       readonly time?: number;
     }
-  | { readonly type: "export"; readonly revision: number }
+  | { readonly type: "tick" | "export"; readonly revision: number }
   | {
       readonly type: "inspect";
       readonly revision: number;
+      readonly selection: number;
       readonly point: readonly [number, number];
     }
   | { readonly type: "retry" | "dispose" };
@@ -52,6 +55,7 @@ export interface CompletedFrame {
   readonly revision: number;
   readonly time: number;
   readonly samples: number;
+  readonly animated: boolean;
   /** Target for this image sequence; stationary previews stop when they reach it. */
   readonly targetSamples: number;
   readonly width: number;
@@ -61,8 +65,23 @@ export interface CompletedFrame {
 
 /** Worker replies; revision-tagged results are discarded after a newer client update. */
 export type RenderEvent =
-  | { readonly type: "ray-path"; readonly revision: number; readonly path: RayPath }
-  | { readonly type: "inspect-error"; readonly revision: number; readonly message: string }
+  // Partial batches update progress only. They never authorize display or export.
+  | { readonly type: "progress"; readonly revision: number; readonly fraction: number }
+  | { readonly type: "device"; readonly profile: DeviceProfile }
+  | {
+      readonly type: "ray-path";
+      readonly revision: number;
+      readonly selection: number;
+      readonly point: readonly [number, number];
+      readonly time: number;
+      readonly path: RayPath;
+    }
+  | {
+      readonly type: "inspect-error";
+      readonly revision: number;
+      readonly selection: number;
+      readonly message: string;
+    }
   | CompletedFrame
   | { readonly type: "starting" | "disposed" }
   | { readonly type: "error"; readonly message: string }

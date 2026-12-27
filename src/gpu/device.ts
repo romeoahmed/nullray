@@ -1,17 +1,23 @@
-/** Native features shared by rendering and comparable GPU benchmarks. */
-export const requiredFeatures = [
-  "subgroups",
-  "texture-formats-tier2",
-] as const satisfies readonly GPUFeatureName[];
+/**
+ * Read the executing device once. The worker can report this plain record
+ * without exposing GPU handles or asking the browser for a second adapter.
+ */
+export function deviceProfile(device: GPUDevice) {
+  const { vendor, architecture, device: model, description } = device.adapterInfo;
+  return {
+    adapter: { vendor, architecture, device: model, description },
+    enabledFeatures: [...device.features].toSorted(),
+    maxDimension: device.limits.maxTextureDimension2D,
+  } as const;
+}
 
-/** I/Q/U, source domains, asymptotic directions and transmission are written in one path pass. */
-export const requiredLimits = { maxStorageTexturesPerShaderStage: 6 } as const;
+export type DeviceProfile = ReturnType<typeof deviceProfile>;
 
 /**
- * Request a device with the renderer's shared GPU features and storage limits.
+ * Request a device using WebGPU core features and default limits.
  *
  * @returns A caller-owned device to destroy after dependent resources are released.
- * Rejects for missing capabilities, no adapter, or a failed native device request.
+ * Rejects when WebGPU or an adapter is unavailable, or the device request fails.
  * This is not a preflight for every browser API used by the application.
  */
 export async function requestDevice(): Promise<GPUDevice> {
@@ -20,24 +26,11 @@ export async function requestDevice(): Promise<GPUDevice> {
       "WebGPU is unavailable. Open Nullray in a current browser with WebGPU enabled.",
     );
   }
-  if (!navigator.gpu.wgslLanguageFeatures.has("readonly_and_readwrite_storage_textures")) {
-    throw new Error("Nullray requires WGSL read-write storage textures.");
-  }
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
   if (!adapter) {
     throw new Error("No WebGPU adapter is available.");
   }
-  const missing = requiredFeatures.filter((feature) => !adapter.features.has(feature));
-  if (missing.length > 0) {
-    throw new Error(`Missing required WebGPU features: ${missing.join(", ")}.`);
-  }
-  if (
-    adapter.limits.maxStorageTexturesPerShaderStage <
-    requiredLimits.maxStorageTexturesPerShaderStage
-  ) {
-    throw new Error("Nullray requires six storage textures per shader stage.");
-  }
-  return adapter.requestDevice({ requiredFeatures: [...requiredFeatures], requiredLimits });
+  return adapter.requestDevice();
 }
 
 /**
@@ -76,6 +69,31 @@ export function watchDevice(device: GPUDevice) {
 }
 
 /**
+ * Finish and submit the encoder with a copy of the entire borrowed COPY_SRC buffer.
+ * Decode synchronously into independent data. Destroying the staging buffer
+ * unmaps it, so the returned value must not retain any view of the mapping.
+ */
+export async function submitAndReadBuffer<T>(
+  device: GPUDevice,
+  encoder: GPUCommandEncoder,
+  output: GPUBuffer,
+  decode: (bytes: ArrayBuffer) => T,
+): Promise<T> {
+  using owned = new DisposableStack();
+  const staging = owned.adopt(
+    device.createBuffer({
+      size: output.size,
+      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+    }),
+    (buffer) => buffer.destroy(),
+  );
+  encoder.copyBufferToBuffer(output, staging);
+  device.queue.submit([encoder.finish()]);
+  await staging.mapAsync(GPUMapMode.READ);
+  return decode(staging.getMappedRange());
+}
+
+/**
  * Compile WGSL on a borrowed device and preserve source-located error messages.
  *
  * @returns A shader module when compilation reports no errors; pipeline validation
@@ -83,16 +101,29 @@ export function watchDevice(device: GPUDevice) {
  */
 export async function compileShader(
   device: GPUDevice,
-  code: string,
+  source: string | Readonly<Record<string, string>>,
   label: string,
 ): Promise<GPUShaderModule> {
+  const code = typeof source === "string" ? source : Object.values(source).join("\n");
   const module = device.createShaderModule({ code, label });
   const info = await module.getCompilationInfo();
   const errors = info.messages.filter((message) => message.type === "error");
   if (errors.length > 0) {
+    const location = (line: number) => {
+      if (typeof source !== "string") {
+        for (const [file, text] of Object.entries(source)) {
+          const count = text.split("\n").length;
+          if (line <= count) {
+            return `${file}:${line}`;
+          }
+          line -= count;
+        }
+      }
+      return `${label}:${line}`;
+    };
     throw new Error(
       errors
-        .map((message) => `${label}:${message.lineNum}:${message.linePos} ${message.message}`)
+        .map((message) => `${location(message.lineNum)}:${message.linePos} ${message.message}`)
         .join("\n"),
     );
   }

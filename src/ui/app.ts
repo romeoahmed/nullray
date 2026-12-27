@@ -1,319 +1,293 @@
 import { createRenderClient } from "../runtime/client.ts";
 import type { CompletedFrame, RenderEvent } from "../runtime/protocol.ts";
-import { presets } from "../scene/presets.ts";
+import { isPhotographic } from "../scene/presentation.ts";
+import { framePreset } from "../scene/presets.ts";
 import { initialSession, transition } from "../scene/session.ts";
 import type { Action, Session } from "../scene/session.ts";
-import { decodeView, encodeView } from "../scene/view.ts";
+import { encodeView } from "../scene/view-codec.ts";
 import type { SavedView } from "../scene/view.ts";
 import { bindAudio } from "./audio.ts";
-import { bindViews } from "./bookmarks.ts";
+import { watchClose } from "./close-request.ts";
+import { bindComparison } from "./comparison.ts";
 import { bindControls } from "./controls.ts";
+import { bindCriticalCurve } from "./critical-curve.ts";
 import { element } from "./elements.ts";
+import { mountIcons } from "./icons.ts";
+import { bindInspector } from "./inspector.ts";
+import { bindLibrary } from "./library.ts";
 import { bindNavigation } from "./navigation.ts";
-import { bindReadouts } from "./readouts.ts";
-import { drawTopology } from "./topology.ts";
+import { bindPhotograph } from "./photograph.ts";
+import { bindReadouts, geometryLabel, observationLabel } from "./readouts.ts";
+
+/** Hide the interface while preserving one keyboard and pointer route back. */
+function bindFocusView(root: HTMLElement, canvas: HTMLCanvasElement, signal: AbortSignal) {
+  const button = element(root, "#focus-view", HTMLButtonElement);
+  const closeRequests = watchClose(signal, () => {
+    set(false);
+    canvas.focus({ preventScroll: true });
+  });
+  function set(enabled: boolean) {
+    closeRequests(enabled);
+    for (const panel of root.querySelectorAll<HTMLElement>("[popover]:popover-open")) {
+      panel.hidePopover();
+    }
+    root.classList.toggle("image-only", enabled);
+    button.ariaLabel = enabled ? "Show controls" : "Hide controls";
+    button.title = enabled ? "Show controls · H" : "Image only · H";
+  }
+  const toggle = () => {
+    set(!root.classList.contains("image-only"));
+    canvas.focus({ preventScroll: true });
+  };
+  button.addEventListener("click", toggle, { signal });
+  signal.addEventListener("abort", () => set(false), { once: true });
+  return button;
+}
 
 /**
- * Mount UI subscriptions and a worker-backed canvas with one cleanup owner.
+ * Mount the observatory and a worker-backed canvas with one cleanup owner.
  *
- * @param root - Application markup; its canvas is replaced before permanent transfer.
- * @param restored - Accepted session for hot remount, otherwise restore the current URL.
- * @returns Cleanup that detaches subscriptions, requests worker disposal, and
- * returns the session with the latest observed epoch. Worker termination is asynchronous.
+ * @param restored - Accepted session for hot remount. Otherwise read the URL.
+ * @returns Cleanup that stops input, disposes the worker and returns the session
+ * with the last observed epoch. Canvas transfer is permanent across remounts.
  */
 export function mountApp(root: HTMLElement, restored?: Session): () => Session {
   using owned = new DisposableStack();
   const subscriptions = new AbortController();
   const { signal } = subscriptions;
   owned.defer(() => subscriptions.abort());
-  owned.defer(bindAudio(root));
+  mountIcons(root);
   const button = (id: string) => element(root, `#${id}`, HTMLButtonElement);
   const text = (id: string) => element(root, `#${id}`, HTMLElement);
   const original = element(root, "canvas", HTMLCanvasElement);
-  // An OffscreenCanvas transfer is permanent. A remount gets a fresh surface.
   const canvas = original.cloneNode(false);
   if (!(canvas instanceof HTMLCanvasElement)) {
     throw new Error("Missing canvas.");
   }
   original.replaceWith(canvas);
   const status = text("status"),
-    feedback = text("feedback"),
-    detail = text("render-detail");
-  const observation = text("observation-state");
-  const focusView = button("focus-view");
-  let imageOnly = false;
-  const focusSurfaces = root.querySelectorAll<HTMLElement>(
-    ".wordmark, .header-actions > button:not(#focus-view), .observation, .bottom-ui, .telemetry",
-  );
-  const setImageOnly = (value: boolean) => {
-    imageOnly = value;
-    for (const panel of root.querySelectorAll<HTMLElement>("[popover]:popover-open")) {
-      panel.hidePopover();
-    }
-    root.classList.toggle("image-only", value);
-    for (const surface of focusSurfaces) {
-      surface.inert = value;
-    }
-    focusView.setAttribute("aria-pressed", String(value));
-    focusView.setAttribute("aria-label", value ? "Show controls" : "Hide controls");
-    focusView.textContent = value ? "Controls" : "◩";
-    canvas.focus({ preventScroll: true });
-  };
-  focusView.addEventListener("click", () => setImageOnly(!imageOnly), { signal });
-  owned.defer(() => {
-    root.classList.remove("image-only");
-    focusView.setAttribute("aria-pressed", "false");
-    focusView.setAttribute("aria-label", "Hide controls");
-    focusView.textContent = "◩";
-    for (const surface of focusSurfaces) {
-      surface.inert = false;
-    }
-  });
-  const settings = text("controls"),
-    settingsFeedback = text("settings-feedback"),
-    feedbackHome = text("feedback-home");
-  settings.addEventListener(
-    "toggle",
-    (event) => {
-      (event.newState === "open" ? settingsFeedback : feedbackHome).append(feedback);
-    },
-    { signal },
-  );
+    observation = text("observation-state");
+  const feedback = text("feedback"),
+    detail = text("render-detail"),
+    raster = text("raster-size");
   const motion = button("toggle-motion"),
-    photo = button("photograph"),
-    save = button("export-photo");
-  const retry = button("retry"),
-    photoPanel = text("photo-status"),
-    photoLabel = text("photo-label");
-  const coverage = text("sampling-status"),
-    exportStatus = text("export-status");
-  const progress = element(root, "#photo-progress", HTMLProgressElement);
-  const syncReadouts = bindReadouts(root);
-  const topologyMap = element(root, "#topology-map", SVGSVGElement);
-  const inspectRay = button("inspect-ray");
-  const pickRay = button("pick-ray");
-  let pickingRay = false;
-  owned.defer(() => canvas.style.removeProperty("cursor"));
-  const rayStatus = text("ray-status");
-  const shareDialog = element(root, "#view-dialog", HTMLDialogElement);
-  const shareInput = element(root, "#view-link", HTMLInputElement);
-  const copyStatus = text("copy-status");
+    motionLabel = text("motion-label");
+  const photo = button("photograph"),
+    retry = button("retry");
+  const inspect = button("inspect-ray"),
+    compare = button("compare");
   const highRange = matchMedia("(dynamic-range: high)");
-  const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
   let session: Session = restored ?? {
     ...initialSession,
-    motion: reducedMotion.matches ? "paused" : "playing",
+    view: framePreset(initialSession.view, canvas.clientWidth, canvas.clientHeight),
+    motion: matchMedia("(prefers-reduced-motion: reduce)").matches ? "paused" : "playing",
   };
+  const devicePixels = "devicePixelContentBoxSize" in ResizeObserverEntry.prototype;
+  if (!devicePixels || !canvas.transferControlToOffscreen) {
+    const notice = document.createElement("p");
+    notice.role = "alert";
+    notice.className = "unavailable";
+    notice.textContent = !devicePixels
+      ? "This browser cannot report the canvas size in device pixels. Open Nullray in a browser with device-pixel ResizeObserver support."
+      : "This browser cannot transfer the canvas to the renderer. Open Nullray in a browser with OffscreenCanvas support.";
+    root.hidden = true;
+    root.after(notice);
+    return () => {
+      root.hidden = false;
+      notice.remove();
+      return session;
+    };
+  }
+
   let revision = 0;
   let completed: CompletedFrame | undefined;
-  let initialized = false;
-  let exporting = false;
+  let phase: "starting" | "ready" | "failed" = "starting";
   let width = 0,
     height = 0;
-  let photoURL: string | undefined;
-  owned.defer(() => {
-    if (photoURL) {
-      URL.revokeObjectURL(photoURL);
-    }
-  });
-  const percent = new Intl.NumberFormat("en", { style: "percent", maximumSignificantDigits: 2 });
   const hdr = () =>
     session.view.display === "hdr" || (session.view.display === "auto" && highRange.matches);
   const snapshot = (): SavedView => ({
     ...session.view,
     time: completed?.time ?? session.view.time,
   });
+  const focusView = bindFocusView(root, canvas, signal);
+  const syncReadouts = bindReadouts(root);
+  const syncCurve = bindCriticalCurve(root);
+  const syncControls = bindControls(root, () => session, dispatch, signal);
+  owned.defer(bindAudio(root));
+  const client = owned.adopt(createRenderClient(canvas, receive), (value) => value.dispose());
+  const inspector = bindInspector(
+    root,
+    canvas,
+    () => {
+      if (session.motion === "playing") {
+        dispatch({ type: "toggle-motion" });
+      }
+    },
+    client,
+    signal,
+  );
+  const comparison = bindComparison(
+    root,
+    snapshot,
+    (value) => dispatch({ type: "restore", value }),
+    signal,
+  );
+  const library = bindLibrary(
+    root,
+    snapshot,
+    (value) => {
+      comparison.close();
+      dispatch({ type: "restore", value });
+      text("views-panel").hidePopover();
+      canvas.focus({ preventScroll: true });
+    },
+    signal,
+  );
+  const photograph = bindPhotograph(root, () => client.exportPhoto(), library.open, signal);
+  const closePhoto = () => {
+    dispatch({ type: "close-photo" });
+    photo.focus({ preventScroll: true });
+  };
+  const photoRequests = watchClose(signal, closePhoto);
+  owned.defer(() => {
+    for (const dialog of root.querySelectorAll("dialog[open]")) {
+      if (dialog instanceof HTMLDialogElement) {
+        dialog.close();
+      }
+    }
+    inspector.close();
+  });
 
   function syncStatus() {
-    const { view } = session;
     const frame = completed?.revision === revision ? completed : undefined;
-    motion.textContent = session.motion === "playing" ? "Pause" : "Play";
-    motion.setAttribute(
-      "aria-label",
-      session.motion === "playing" ? "Pause motion" : "Resume motion",
-    );
-    motion.setAttribute("aria-pressed", String(session.motion === "playing"));
-    photo.disabled = view.diagnostic !== "image";
-    photo.setAttribute("aria-pressed", String(session.motion === "refining"));
-    photoPanel.hidden = session.motion !== "refining";
-    const samples = frame?.samples ?? 0;
-    const state = !initialized
-      ? "Starting"
-      : session.motion === "playing"
-        ? "Live"
-        : session.motion === "refining"
-          ? samples === 64
-            ? "Photograph complete"
-            : "Photographing"
-          : frame && samples >= frame.targetSamples
-            ? "Paused · image settled"
-            : "Paused · settling";
-    observation.textContent = state;
-    progress.value = samples;
-    photoLabel.textContent =
-      !frame && completed?.samples === 64
-        ? "Updating photograph…"
-        : samples === 64
-          ? "Photograph ready"
-          : `Refining · ${samples} / 64`;
-    save.disabled = samples !== 64 || !frame?.coverage || exporting;
-    if (frame?.coverage) {
-      const value = frame.coverage;
-      coverage.textContent =
-        value.unresolvedSamples === 0
-          ? "All sampled rays resolved."
-          : `${value.unresolvedPixels.toLocaleString("en")} pixels contain unresolved samples (${percent.format(value.unresolvedSamples / (value.pixels * value.samplesPerPixel))} of samples).`;
-    } else {
-      coverage.textContent =
-        completed?.samples === 64
-          ? "Applying changes to the photograph…"
-          : "64 samples per pixel. Changing the scene restarts.";
-    }
-    if (initialized) {
-      const summary = `Kerr–Newman · a ${view.scene.space.spin.toFixed(2)} · q ${view.scene.space.charge.toFixed(2)}`;
+    const { view } = session;
+    const playing = session.motion === "playing";
+    const done = frame !== undefined && frame.samples === frame.targetSamples;
+    motionLabel.textContent = playing ? "Pause" : "Play";
+    motion.classList.toggle("playing", playing);
+    const failed = phase === "failed";
+    inspect.disabled = compare.disabled = focusView.disabled = failed;
+    photo.disabled = failed || !isPhotographic(view.diagnostic);
+    const photographing = session.motion === "refining" && !failed;
+    photo.ariaExpanded = String(photographing);
+    photoRequests(photographing);
+    observation.textContent = observationLabel(phase, session.motion, frame);
+    observation.ariaBusy = String(!failed && !done);
+    if (frame) {
+      const summary = geometryLabel(view.scene.space);
       if (status.textContent !== summary) {
         status.textContent = summary;
       }
+      const pixels = `${frame.width.toLocaleString("en")} × ${frame.height.toLocaleString("en")}`;
+      detail.textContent = `${pixels} · ${hdr() ? "HDR" : "SDR"}`;
+      raster.textContent = `Rendering ${pixels} pixels. Native ${width} × ${height}.`;
     }
+    photograph.update(session, frame, width, height, failed);
+    comparison.update(done);
+    syncCurve(view, frame);
     syncReadouts(view, hdr());
   }
 
   function receive(event: RenderEvent) {
     switch (event.type) {
-      case "ray-path": {
-        drawTopology(topologyMap, session.view.scene, event.path);
-        // Collapse adjacent repeats only: a later return to a domain remains part of the route.
-        const domains = event.path.points
-          .map(
-            (point) =>
-              `${point.block} ${point.universe}${point.side === 0 ? "" : `/${point.side}`}`,
-          )
-          .filter((domain, index, route) => domain !== route[index - 1]);
-        rayStatus.textContent = `${event.path.kind} · ${event.path.equatorialCrossings} equatorial crossings · ${domains.join(" → ")}. Green: accepted steps, clipped to the map.`;
-        break;
-      }
+      case "progress":
+        photograph.progress(event.fraction);
+        return;
+      case "ray-path":
       case "inspect-error":
-        rayStatus.textContent = event.message;
-        break;
-      case "starting":
-        initialized = false;
-        completed = undefined;
-        syncStatus();
-        retry.hidden = true;
-        status.textContent = "Starting…";
-        break;
-      case "frame":
-        completed = event;
-        initialized = true;
-        retry.hidden = true;
-        detail.textContent = `${event.width.toLocaleString("en")} × ${event.height.toLocaleString("en")} pixels`;
-        syncStatus();
-        break;
-      case "error":
-        initialized = false;
-        completed = undefined;
-        exporting = false;
-        syncStatus();
-        status.textContent = event.message;
-        observation.textContent = "Stopped";
-        retry.hidden = false;
-        save.disabled = true;
-        break;
-      case "exported": {
-        exporting = false;
-        if (photoURL) {
-          URL.revokeObjectURL(photoURL);
-        }
-        photoURL = URL.createObjectURL(event.blob);
-        const link = document.createElement("a");
-        link.href = photoURL;
-        link.download = "nullray.png";
-        link.click();
-        exportStatus.textContent = "Saved as an SDR Display P3 PNG.";
-        syncStatus();
-        break;
-      }
-      case "export-error":
-        exporting = false;
-        exportStatus.textContent = event.message;
-        syncStatus();
-        break;
-      case "disposed":
-        break;
-    }
-  }
-  const client = owned.adopt(createRenderClient(canvas, receive), (value) => value.dispose());
-  inspectRay.addEventListener(
-    "click",
-    () => {
-      rayStatus.textContent = "Tracing the center ray…";
-      client.inspect();
-    },
-    { signal },
-  );
-  pickRay.addEventListener(
-    "click",
-    () => {
-      pickingRay = true;
-      canvas.style.cursor = "crosshair";
-      rayStatus.textContent = "Click the image to pick a ray.";
-      settings.hidePopover();
-    },
-    { signal },
-  );
-  canvas.addEventListener(
-    "pointerdown",
-    (event) => {
-      if (!pickingRay || event.button !== 0) {
+        inspector.receive(event, session.view.scene);
+        return;
+      case "device": {
+        const { adapter, maxDimension } = event.profile;
+        const name =
+          adapter.description ||
+          [adapter.vendor, adapter.architecture].filter(Boolean).join(" ") ||
+          "WebGPU";
+        text("device-info").textContent = `${name} · Device limit ${maxDimension} pixels per edge.`;
         return;
       }
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      pickingRay = false;
-      canvas.style.removeProperty("cursor");
-      const bounds = canvas.getBoundingClientRect();
-      client.inspect([
-        (event.clientX - bounds.left) / bounds.width,
-        (event.clientY - bounds.top) / bounds.height,
-      ]);
-      rayStatus.textContent = "Tracing the picked ray…";
-      settings.showPopover();
-    },
-    { signal, capture: true },
-  );
-  document.addEventListener(
-    "keydown",
-    (event) => {
-      if (event.key === "Escape" && imageOnly) {
-        setImageOnly(false);
-      }
-      if (event.key === "Escape" && pickingRay) {
-        pickingRay = false;
-        canvas.style.removeProperty("cursor");
-        rayStatus.textContent = "Ray selection cancelled.";
-      }
-    },
-    { signal },
-  );
-  const update = (time?: number) => {
-    revision = client.update(session, hdr(), !document.hidden, width, height, time);
-    exporting = false;
-    exportStatus.textContent = "";
+      case "starting":
+        text("device-info").textContent = "";
+        raster.textContent = "";
+        phase = "starting";
+        completed = undefined;
+        retry.hidden = true;
+        status.textContent = "Starting…";
+        detail.textContent = "";
+        break;
+      case "frame":
+        // A playback tick with an unchanged raster advances the snapshot
+        // epoch without changing any controls or live region.
+        if (
+          session.motion === "playing" &&
+          completed?.revision === event.revision &&
+          completed.width === event.width &&
+          completed.height === event.height
+        ) {
+          completed = event;
+          return;
+        }
+        phase = "ready";
+        completed = event;
+        retry.hidden = true;
+        break;
+      case "error":
+        phase = "failed";
+        if (root.classList.contains("image-only")) {
+          focusView.click();
+        }
+        comparison.close();
+        // Keep the last visible epoch available to Share and worker recovery.
+        session = { ...session, view: snapshot() };
+        completed = undefined;
+        inspector.close();
+        retry.hidden = false;
+        status.textContent = event.message;
+        raster.textContent = "";
+        detail.textContent = "";
+        break;
+      case "exported":
+      case "export-error":
+        photograph.receive(event);
+        return;
+      case "disposed":
+        return;
+    }
     syncStatus();
-  };
-  const dispatch = (action: Action) => {
+  }
+
+  function update(time?: number) {
+    revision = client.update(session, hdr(), !document.hidden, width, height, time);
+    inspector.refresh();
+    syncStatus();
+  }
+
+  function dispatch(action: Action) {
     const next = transition(session, action);
     feedback.textContent = next.ok ? "" : next.error;
     if (next.ok) {
+      // Freeze the last image the UI actually received, even with a newer live
+      // submission in flight. A restore explicitly supplies its own clock.
+      const epoch =
+        action.type === "restore"
+          ? action.value.time
+          : session.motion === "playing" && next.value.motion !== "playing"
+            ? snapshot().time
+            : undefined;
       session = next.value;
-      if (action.type === "restore") {
+      if (epoch !== undefined) {
+        session = { ...session, view: { ...session.view, time: epoch } };
         completed = undefined;
       }
-      update(action.type === "restore" ? action.value.time : undefined);
+      if (session.motion === "playing" || action.type === "restore") {
+        inspector.close();
+      }
+      update(epoch);
     }
     syncControls();
-  };
-  const syncControls = bindControls(root, () => session, dispatch, signal);
+  }
+
   bindNavigation(
     canvas,
     () => session.view.scene,
@@ -324,22 +298,27 @@ export function mountApp(root: HTMLElement, restored?: Session): () => Session {
   );
   for (const [id, type] of [
     ["toggle-motion", "toggle-motion"],
-    ["photograph", "refine"],
     ["reset-view", "reset-camera"],
   ] as const) {
     button(id).addEventListener("click", () => dispatch({ type }), { signal });
   }
+  photo.addEventListener(
+    "click",
+    () => dispatch({ type: session.motion === "refining" ? "close-photo" : "refine" }),
+    { signal },
+  );
+  button("close-photo").addEventListener("click", closePhoto, { signal });
   canvas.addEventListener(
     "keydown",
     (event) => {
-      if (event.ctrlKey || event.metaKey || event.altKey) {
+      if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) {
         return;
       }
-      if (event.key.toLowerCase() === "h" && !event.repeat) {
+      if (event.key.toLowerCase() === "h") {
         event.preventDefault();
-        setImageOnly(!imageOnly);
+        focusView.click();
       }
-      if (event.code === "Space" && !event.repeat) {
+      if (event.code === "Space") {
         event.preventDefault();
         dispatch({ type: "toggle-motion" });
       }
@@ -356,101 +335,42 @@ export function mountApp(root: HTMLElement, restored?: Session): () => Session {
     },
     { signal },
   );
-  save.addEventListener(
-    "click",
-    () => {
-      if (save.disabled) {
-        return;
-      }
-      exporting = true;
-      exportStatus.textContent = "Preparing PNG…";
-      syncStatus();
-      client.exportPhoto();
-    },
-    { signal },
-  );
-
-  function openView(fragment: string) {
-    const decoded = decodeView(fragment);
-    if (decoded.kind === "invalid") {
-      feedback.textContent = decoded.error;
-      return;
-    }
-    if (decoded.kind === "view") {
-      if (location.hash !== fragment) {
-        history.pushState(null, "", fragment);
-      }
-      dispatch({ type: "restore", value: decoded.value });
-    }
+  const settings = text("controls");
+  const settingsFeedback = text("settings-feedback"),
+    home = text("feedback-home");
+  for (const panel of root.querySelectorAll("[popover=auto],dialog")) {
+    panel.addEventListener(
+      "beforetoggle",
+      (event) => {
+        if (event instanceof ToggleEvent && event.newState === "open") {
+          inspector.close();
+        }
+      },
+      { signal },
+    );
   }
-  const presetControls = text("presets");
-  presetControls.replaceChildren(
-    ...presets.map(({ name, description, view }, index) => {
-      const preset = document.createElement("button");
-      preset.type = "button";
-      const number = document.createElement("span");
-      number.className = "preset-number";
-      number.textContent = String(index + 1).padStart(2, "0");
-      number.ariaHidden = "true";
-      const title = document.createElement("strong");
-      title.textContent = name;
-      const caption = document.createElement("small");
-      caption.textContent = description;
-      preset.append(number, title, caption);
-      preset.addEventListener(
-        "click",
-        () => {
-          openView(encodeView(view));
-          text("views-panel").hidePopover();
-          canvas.focus({ preventScroll: true });
-        },
-        { signal },
-      );
-      return preset;
-    }),
-  );
-  bindViews(root, snapshot, openView, signal);
-  button("share-view").addEventListener(
-    "click",
-    () => {
-      const url = new URL(location.href);
-      url.hash = encodeView(snapshot());
-      shareInput.value = url.href;
-      copyStatus.textContent = "";
+  // Auto popovers stay open on Tab. Reveal the next control without
+  // interfering with native light dismissal or clicks on the invoker.
+  root.addEventListener(
+    "focusin",
+    (event) => {
+      const target = event.target;
+      if (target instanceof Element && target.matches(":focus-visible")) {
+        const panel = root.querySelector<HTMLElement>("[popover=auto]:popover-open");
+        if (panel && !panel.contains(target)) {
+          panel.hidePopover();
+        }
+      }
     },
     { signal },
   );
-  shareDialog.addEventListener(
+  settings.addEventListener(
     "toggle",
     (event) => {
-      if (event.newState === "open") {
-        shareInput.select();
-      }
+      (event.newState === "open" ? settingsFeedback : home).append(feedback);
     },
     { signal },
   );
-  button("copy-view").addEventListener(
-    "click",
-    () => {
-      const link = shareInput.value;
-      void navigator.clipboard.writeText(link).then(
-        () => {
-          if (!signal.aborted && shareInput.value === link) {
-            copyStatus.textContent = "Link copied.";
-          }
-          return undefined;
-        },
-        () => {
-          if (!signal.aborted && shareInput.value === link) {
-            copyStatus.textContent = "Select the link and copy it manually.";
-          }
-          return undefined;
-        },
-      );
-    },
-    { signal },
-  );
-  window.addEventListener("hashchange", () => openView(location.hash), { signal });
   highRange.addEventListener("change", () => update(), { signal });
   document.addEventListener("visibilitychange", () => update(), { signal });
   const resize = new ResizeObserver(([entry]) => {
@@ -464,12 +384,13 @@ export function mountApp(root: HTMLElement, restored?: Session): () => Session {
   owned.defer(() => resize.disconnect());
   resize.observe(canvas, { box: "device-pixel-content-box" });
   syncControls();
-  if (!restored) {
-    openView(location.hash);
+  if (!restored && location.hash) {
+    library.fromURL();
   }
   update(session.view.time);
   const lifetime = owned.move();
   return () => {
+    comparison.close();
     const saved = { ...session, view: snapshot() };
     lifetime.dispose();
     return saved;

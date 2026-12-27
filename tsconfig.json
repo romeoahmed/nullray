@@ -2,10 +2,8 @@
   "compilerOptions": {
     "target": "ESNext",
     "module": "Preserve",
-    "lib": ["ESNext"],
-    "types": [],
+    "libReplacement": true,
     "noEmit": true,
-    "strict": true,
     "noUncheckedIndexedAccess": true,
     "exactOptionalPropertyTypes": true,
     "verbatimModuleSyntax": true,

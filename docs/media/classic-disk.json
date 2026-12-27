@@ -1,0 +1,79 @@
+{
+  "format": "nullray-photograph",
+  "version": 1,
+  "application": {
+    "name": "Nullray",
+    "version": "0.0.0"
+  },
+  "view": {
+    "version": 1,
+    "space": {
+      "spin": 0,
+      "charge": 0
+    },
+    "massSolar": 1000000,
+    "observer": {
+      "radius": 65,
+      "inclination": 1.51,
+      "fieldOfView": 0.34,
+      "chart": "ingoing",
+      "motion": {
+        "kind": "zamo"
+      },
+      "azimuth": 1.45
+    },
+    "camera": {
+      "forward": [-1, 0, 0],
+      "up": [0, -0.9872272833756269, 0.15931820661424598]
+    },
+    "disk": {
+      "inner": 6,
+      "outer": 14,
+      "accretionRate": null
+    },
+    "jet": null,
+    "plasma": null,
+    "appearance": {
+      "diskTemperature": 3000,
+      "diskStructure": 1,
+      "diskThickness": 0.017999999225139618,
+      "diskOpticalDepth": 1.2000000476837158,
+      "otherUniverses": 0,
+      "skyBrightness": 0.003000000026077032
+    },
+    "navigation": "orbit",
+    "display": "auto",
+    "time": 0,
+    "exposureEV": 6,
+    "whiteBalance": 5500,
+    "bloom": 0.16,
+    "diagnostic": "image",
+    "analyzer": null
+  },
+  "detector": {
+    "width": 3840,
+    "height": 2160,
+    "revision": 4,
+    "samples": 64,
+    "sequence": {
+      "name": "Halton",
+      "bases": [2, 3],
+      "first": 0,
+      "center": [0.4921875, 0.4783950617283951]
+    },
+    "coverage": {
+      "pixels": 8294400,
+      "samplesPerPixel": 64,
+      "unresolvedPixels": 0,
+      "unresolvedSamples": 0,
+      "extendedPixels": 0,
+      "extendedSamples": 0
+    }
+  },
+  "output": {
+    "format": "PNG",
+    "colorSpace": "Display P3",
+    "range": "SDR",
+    "bitsPerChannel": 8
+  }
+}

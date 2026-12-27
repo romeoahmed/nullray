@@ -1,4 +1,4 @@
-import { between, record } from "./decode.ts";
+import { between, positiveNormalF32, record } from "./decode.ts";
 import type { Result } from "./decode.ts";
 
 const validated = Symbol("SourceAppearance");
@@ -42,9 +42,9 @@ export function createAppearance(input: unknown): Result<SourceAppearance> {
     !between(diskTemperature, 1000, 30000) ||
     !between(diskStructure, 0, 1) ||
     !between(diskThickness, 0, Math.fround(0.2)) ||
-    (diskThickness > 0 && Math.fround(diskThickness) === 0) ||
+    (diskThickness > 0 && !positiveNormalF32(diskThickness)) ||
     !between(diskOpticalDepth, 0, 100) ||
-    !(Math.fround(diskOpticalDepth) > 0) ||
+    !positiveNormalF32(diskOpticalDepth) ||
     !between(otherUniverses, 0, 1) ||
     !between(skyBrightness, 0, 64)
   ) {

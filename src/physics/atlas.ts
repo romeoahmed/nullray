@@ -1,6 +1,5 @@
-import type { KerrChart } from "./geometry.ts";
-import { horizons } from "./geometry.ts";
-import type { Spacetime } from "./spacetime.ts";
+import { radialDelta } from "./geometry.ts";
+import type { KerrChart, KerrMetric } from "./geometry.ts";
 
 /**
  * Source-domain identity along the implemented analytic continuation.
@@ -17,15 +16,15 @@ export type SpacetimeBlock =
   | { readonly kind: "disconnected" };
 
 /** The original right-hand asymptotically flat exterior. */
-export const originalExterior: SpacetimeBlock = { kind: "exterior", universe: 0, side: 1 };
+const originalExterior: SpacetimeBlock = { kind: "exterior", universe: 0, side: 1 };
 
 /** Choose the reference block for a newly placed observer; continuation retains its own history. */
-export function initialBlock(space: Spacetime, radius: number, chart: KerrChart): SpacetimeBlock {
+export function initialBlock(space: KerrMetric, radius: number, chart: KerrChart): SpacetimeBlock {
   // With zero spin, r=0 is singular at every latitude; the negative-mass end is disconnected.
   if (space.spin === 0 && radius < 0) {
     return { kind: "disconnected" };
   }
-  const structure = horizons(space);
+  const structure = space.roots;
   switch (structure.kind) {
     case "none":
       return { kind: "naked" };
@@ -34,7 +33,7 @@ export function initialBlock(space: Spacetime, radius: number, chart: KerrChart)
         ? originalExterior
         : { kind: chart === "ingoing" ? "black-hole" : "white-hole", universe: 0 };
     case "extremal":
-      return radius > structure.radius
+      return radius > structure.outer
         ? originalExterior
         : { kind: "interior", universe: 0, side: 1 };
     case "pair":
@@ -68,7 +67,9 @@ export function crossHorizon(
       case "black-hole":
       case "white-hole":
         return { kind: "exterior", universe: block.universe, side };
-      default:
+      case "interior":
+      case "naked":
+      case "disconnected":
         throw new RangeError("An outer horizon must adjoin an exterior block.");
     }
   }
@@ -82,7 +83,9 @@ export function crossHorizon(
         kind: radialSign < 0 ? "black-hole" : "white-hole",
         universe: block.universe + (radialSign > 0 ? 1 : 0),
       };
-    default:
+    case "exterior":
+    case "naked":
+    case "disconnected":
       throw new RangeError("An inner horizon must adjoin an interior block.");
   }
 }
@@ -105,7 +108,10 @@ export function crossExtremalHorizon(
       return { kind: "interior", universe: block.universe - (radialSign > 0 ? 1 : 0), side };
     case "interior":
       return { kind: "exterior", universe: block.universe + (radialSign > 0 ? 1 : 0), side };
-    default:
+    case "black-hole":
+    case "white-hole":
+    case "naked":
+    case "disconnected":
       throw new RangeError("A degenerate horizon joins an exterior and an interior block.");
   }
 }
@@ -122,24 +128,32 @@ export function crossExtremalHorizon(
  * @returns The two primitives, or `undefined` at a horizon pole or nonfinite evaluation.
  */
 export function chartPrimitives(
-  { spin: a, charge: q }: Spacetime,
+  space: KerrMetric,
   radius: number,
 ): readonly [longitude: number, tortoise: number] | undefined {
-  const discriminant = 1 - a * a - q * q;
-  const x = radius - 1;
-  const delta = x * x - discriminant;
+  const { spin: a, charge: q } = space;
+  const { roots } = space;
+  const delta = radialDelta(roots, radius);
   if (delta === 0 || !Number.isFinite(delta)) {
     return undefined;
   }
+  const x = radius - 1;
+  const d = roots.discriminant;
   let integral: number;
-  if (discriminant > 0) {
-    const root = Math.sqrt(discriminant);
-    integral = (Math.log(Math.abs(x - root)) - Math.log(Math.abs(x + root))) / (2 * root);
-  } else if (discriminant === 0) {
+  if (roots.kind === "pair" || roots.kind === "single") {
+    const root = Math.sqrt(d);
+    const inner = roots.kind === "pair" ? roots.inner : 0;
+    // log1p retains the small logarithmic difference far from both poles.
+    integral =
+      Math.abs(x) > 2 * root
+        ? Math.log1p((-2 * root) / (x + root)) / (2 * root)
+        : (Math.log(Math.abs(radius - roots.outer)) - Math.log(Math.abs(radius - inner))) /
+          (2 * root);
+  } else if (roots.kind === "extremal") {
     integral = -1 / x;
   } else {
-    const root = Math.sqrt(-discriminant);
-    integral = (Math.atan2(x, root) - Math.PI / 2) / root;
+    const root = Math.sqrt(-d);
+    integral = -Math.atan2(root, x) / root;
   }
   const tortoise = radius + Math.log(Math.abs(delta)) + (2 - q * q) * integral;
   return Number.isFinite(integral + tortoise) ? [a * integral, tortoise] : undefined;

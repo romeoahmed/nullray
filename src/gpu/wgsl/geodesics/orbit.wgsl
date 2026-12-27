@@ -1,12 +1,60 @@
+// The host's single-horizon classification implies a = q = 0 exactly.
+// Specialize the constants while sharing all dynamics and event rules.
+override schwarzschild_mode: bool = false;
+
+// Color pipelines specialize propagation. Maps, the inspector and
+// standalone geodesics resolve the same switch from the supplied data.
+override plasma_mode: u32 = 2u;
+// Only the unrecorded vacuum capture pass has no angular observable.
+override capture_only: bool = false;
+
+fn plasma_enabled(amplitude: f32) -> bool {
+  return plasma_mode == 1u || (plasma_mode == 2u && amplitude > 0);
+}
+
+/** All rays share the roots prepared for the uploaded spin and charge. */
+struct KerrRoots {
+  discriminant: f32,
+  tail: f32,
+  inner: f32,
+  outer: f32,
+  kind: f32,
+}
+
+const HORIZONLESS = 0.0;
+const SINGLE_HORIZON = 1.0;
+const HORIZON_PAIR = 2.0;
+const EXTREMAL_HORIZON = 3.0;
+
+/** Δ in r or x²Δ(1/x) in the reciprocal chart. The naked minimum retains its sign. */
+fn kerr_delta(x: f32, inverse: bool) -> f32 {
+  let roots = kerr_roots();
+  // Center close roots at one. Rounding each radius before multiplying its
+  // distance would lose the gap in the throat. Farther apart, factor at the
+  // stored roots to retain the small inner radius.
+  if (roots.discriminant <= 0.25) {
+    let offset = 1 - x;
+    if (inverse) { return offset * offset - roots.discriminant * x * x; }
+    return offset * offset - roots.discriminant;
+  }
+  if (inverse) { return (1 - roots.outer * x) * (1 - roots.inner * x); }
+  return (x - roots.outer) * (x - roots.inner);
+}
+
 /**
- * Reduced state: (active radial coordinate, future Mino rate, null time/log amplitude, τ).
+ * Reduced state: (active radial coordinate, future radial rate, null time/log amplitude, τ).
  * Direction n and canonical vector J avoid polar-coordinate denominators.
- * The fourth radial lane accumulates proper time only for massive motion.
+ * The fourth lane accumulates proper time for massive motion. Inside the
+ * centered vacuum flow near coincident horizons it carries the clock rounding remainder.
  */
 struct KerrOrbitState {
   radial: vec4f,
   direction: vec3f,
   angular: vec3f,
+  // Local axial rotation since the beginning of a step. Zero at each restart.
+  phase: f32,
+  // Carry sub-ulp radial motion across accepted separated steps within a chart.
+  coordinate_tail: f32,
 }
 
 /**
@@ -18,10 +66,38 @@ struct KerrOrbit {
   state: KerrOrbitState,
   constants: vec4f,
   space: vec2f,
-  chart: f32,
+  chart: f32, // ±1 for ordinary null charts, INNER_PATCH for the regular inner flow.
   inverse: bool,
+  // In the throat store ρ = r − 1, with (1, P(1)) here. Otherwise
+  // store r or 1/r and leave both lanes zero.
+  center: vec2f,
+  // Low term in the Carter constant for nearly tangent launches.
+  carter_tail: f32,
   plasma: vec2f,
   bifurcation: vec4f,
+  // Only strictly radial plasma in the source-free spherical core uses
+  // dη = |r| dγ. Elsewhere all rates use Mino time γ.
+  radial_medium: bool,
+  throat: KerrThroat,
+  // Constant high part of the vacuum chart time after leaving the throat, in M.
+  delay: f32,
+}
+
+/** A long vacuum transit can accumulate tens of thousands of M in the centered chart. */
+fn compensated_clock(path: KerrOrbit) -> bool {
+  if (!extremal_mode || capture_only) { return false; }
+  return path.throat.centered || (path.center.x != 0 && kerr_roots().kind == HORIZON_PAIR
+    && path.constants.w == 0 && path.constants.x > 0 && !plasma_enabled(path.plasma.x));
+}
+
+/** Accumulate (null time, remainder) or the ordinary (chart time, proper time). */
+fn advance_clock(path: KerrOrbit, increment: vec2f) -> vec2f {
+  if (compensated_clock(path)) { return shell_sum(path.state.radial.zw, increment); }
+  return path.state.radial.zw + increment;
+}
+
+fn scaled_radial_flow(path: KerrOrbit) -> bool {
+  return plasma_mode != 0u && path.radial_medium;
 }
 
 struct KerrDerivative {
@@ -30,29 +106,111 @@ struct KerrDerivative {
 }
 
 fn kerr_orbit(g: KerrGeometry, charge: f32, p: vec4f, mass_squared: f32) -> KerrOrbit {
-  let motion = kerr_motion(g, p, mass_squared);
-  var radial = vec4f(g.radius, motion.radial, 0, 0);
-  let inverse = abs(g.radius) > 1;
-  if (inverse) { radial = vec4f(1 / g.radius, -motion.radial / (g.radius * g.radius), 0, 0); }
-  return KerrOrbit(KerrOrbitState(radial, g.direction, motion.angular), motion.constants,
-    vec2f(g.spin, charge), g.chart, inverse, vec2f(0, 1), vec4f(0));
+  return kerr_initial(g, charge, kerr_motion(g, p, mass_squared));
 }
 
+fn kerr_initial(g: KerrGeometry, charge: f32, motion: KerrMotion) -> KerrOrbit {
+  var radial = vec4f(g.radius, motion.radial, 0, 0);
+  let inverse = abs(g.radius) > 1;
+  var tail = 0.0;
+  if (inverse) {
+    let x = shell_reciprocal(g.radius);
+    radial = vec4f(x.x, -motion.radial / (g.radius * g.radius), 0, 0);
+    tail = x.y;
+  }
+  return KerrOrbit(KerrOrbitState(radial, g.direction, motion.angular, 0, tail), motion.constants,
+    vec2f(g.spin, charge), g.chart, inverse, vec2f(0), 0, vec2f(0, 1), vec4f(0), false, KerrThroat(), 0);
+}
+
+// Map a positive-radius annulus to ordered bounds in the active chart.
+fn kerr_span(path: KerrOrbit, radii: vec2f) -> vec2f {
+  if (path.inverse) { return 1 / radii.yx; }
+  return radii - path.center.x;
+}
+
+struct KerrRadial {
+  p: f32,
+  delta: f32,
+  mass: f32,
+  acceleration: f32,
+  half_mass: f32, // Half the derivative of the radial mass term in the ordinary charts.
+  // K + f_r needed separately in reciprocal time, including at infinity.
+  separation: f32,
+}
+
+/** P or x²P(1/x). Center the cancellation at |x|=1 in both charts. */
+fn kerr_p(e: f32, b: f32, x: f32, inverse: bool) -> f32 {
+  let coefficient = select(e, b, inverse);
+  if (abs(x) > 0.75) { return (e + b) + coefficient * (x - 1) * (x + 1); }
+  return select(b, e, inverse) + coefficient * x * x;
+}
+
+/** Keep P² − ΔD in factored form for both projection and the half derivative. */
+fn kerr_radial(path: KerrOrbit, coordinate: f32) -> KerrRadial {
+  let x = coordinate + path.center.x;
+  let e = path.constants.x;
+  let m = path.constants.w;
+  let gap = path.space.x * e - path.constants.y;
+  let b = path.space.x * gap;
+  let k = gap * gap + path.constants.z + path.carter_tail;
+  var p = kerr_p(e, b, x, path.inverse);
+  var delta = kerr_delta(x, path.inverse);
+  if (scaled_radial_flow(path)) {
+    // Divide R by r² before forming the vanishing plasma term.
+    let denominator = x * x + path.plasma.y;
+    let density = path.plasma.x / denominator;
+    let acceleration = e * e * x + density * ((1 - x) + delta * (x / denominator));
+    return KerrRadial(e * abs(x), delta, density, acceleration, 0, density);
+  }
+  var separation = k;
+  var mass = k + m * x * x;
+  var half_mass = m * x;
+  var half_delta = x - 1;
+  if (path.center.x != 0) {
+    p = path.center.y + e * coordinate * (2 + coordinate);
+    delta = coordinate * coordinate - kerr_roots().discriminant;
+    half_delta = coordinate;
+  }
+  if (path.inverse) {
+    half_delta -= kerr_roots().discriminant * x;
+    half_mass = k * x;
+    if (plasma_enabled(path.plasma.x)) {
+      let denominator = 1 + path.plasma.y * x * x;
+      let fr = path.plasma.x / denominator;
+      separation += fr;
+      half_mass += fr * x / denominator;
+    }
+    mass = separation * x * x + m;
+  } else if (plasma_enabled(path.plasma.x)) {
+    let denominator = x * x + path.plasma.y;
+    let fr = path.plasma.x / denominator;
+    mass += fr * x * x;
+    half_mass += fr * x * path.plasma.y / denominator;
+  }
+  var slope = 2 * p * select(e, b, path.inverse) * x - half_delta * mass - delta * half_mass;
+  if (extremal_mode && path.throat.centered) {
+    // Differentiate the shifted quartic. The leading terms of 2P E r
+    // and ρK can nearly cancel even when the turn remains simple.
+    slope = 2 * e * path.center.y * (1 + coordinate)
+      + coordinate * (path.throat.gap.x + 2 * e * e * coordinate * (3 + coordinate));
+  }
+  return KerrRadial(p, delta, mass, slope, half_mass, separation);
+}
+
+/**
+ * Split off rigid axial rotation. Its generator commutes with the residual
+ * angular flow. Integrating a scalar angle avoids resolving each Cartesian
+ * oscillation near a rapidly rotating horizon, including during a radial turn.
+ */
 fn kerr_derivative(path: KerrOrbit, state: KerrOrbitState) -> KerrDerivative {
   let e = path.constants.x;
   let l = path.constants.y;
   let c = path.constants.z;
   let m = path.constants.w;
   let a = path.space.x;
-  let q = path.space.y;
-  let x = state.radial.x;
+  let x = state.radial.x + path.center.x;
   let v = state.radial.y;
-  let k = (l - a * e) * (l - a * e) + c;
-  let b = a * (a * e - l);
-  let squared = a * a + q * q;
-  let quadratic = 2 * e * b - k - m * squared;
-  let central = b * b - squared * k;
-  var acceleration: f32;
+  let k = (l - a * e) * (l - a * e) + c + path.carter_tail;
   var drag: f32;
   var null_time: f32;
   var proper = 0.0;
@@ -73,370 +231,60 @@ fn kerr_derivative(path: KerrOrbit, state: KerrOrbitState) -> KerrDerivative {
     let axial = vec3f(0, 0, 1);
     return KerrDerivative(KerrOrbitState(
       vec4f(v, acceleration, amplitude_rate, select(0.0, x * x + a * a * n.z * n.z, m != 0)),
-      cross(state.angular, n) + rotation * cross(axial, n),
-      -a * a * m * n.z * cross(n, axial) + rotation * cross(axial, state.angular)), true);
+      cross(state.angular, n),
+      -a * a * m * n.z * cross(n, axial), rotation, 0), true);
   }
-  if (path.inverse) {
-    let denominator = e + b * x * x + path.chart * v;
+  let shell = kerr_radial(path, state.radial.x);
+  if (capture_only) {
+    let radial = vec4f(v, shell.acceleration, 0, 0);
+    return KerrDerivative(KerrOrbitState(radial, vec3f(0), vec3f(0), 0, 0),
+      all(abs(radial.xy) < vec2f(3.4e38)));
+  }
+  if (in_inner_patch(path)) {
+    let roots = kerr_roots();
+    let d = sqrt(roots.discriminant);
+    let y = inner_offset(path, state.radial.x);
+    if (!(x > 0 && y < 0 && shell.mass > 0)) { return invalid; }
+    // Differentiate log |P−σv|. The pole at r₋ cancels, leaving only
+    // P/(r−r₊) and half the logarithmic derivative of B = K + f_r.
+    let ratio = shell.p / (y - d);
+    drag = (ratio + shell.p * shell.half_mass / shell.mass - 2 * e * x) / d;
+    null_time = (roots.inner * roots.inner + a * a) * drag + (x + roots.inner) * ratio;
+  } else if (path.inverse) {
+    let denominator = shell.p + path.chart * v;
     if (denominator == 0 || (m != 0 && x == 0)) { return invalid; }
-    acceleration = m + quadratic * x + 3 * k * x * x + 2 * central * x * x * x;
-    let profile_denominator = 1 + path.plasma.y * x * x;
-    let fr = path.plasma.x / profile_denominator;
-    let delta = 1 - 2 * x + squared * x * x;
-    acceleration -= x * (1 - 3 * x + 2 * squared * x * x) * fr
-      - path.plasma.x * path.plasma.y * x * x * x * delta / (profile_denominator * profile_denominator);
-    drag = ((k + fr) * x * x + m) / denominator;
+    drag = shell.mass / denominator;
     var mass_term = 0.0;
     if (m != 0) { mass_term = m / (x * x); proper = 1 / (x * x) + a * a * state.direction.z * state.direction.z; }
-    null_time = (1 + a * a * x * x) * (k + fr + mass_term) / denominator;
+    null_time = (1 + a * a * x * x) * (shell.separation + mass_term) / denominator;
+  } else if (a == 0 && v == 0 && e != 0) {
+    // At a spherical turn the r² in P cancels, even if P itself
+    // would underflow at the inner horizon of a weakly charged hole.
+    drag = 0;
+    null_time = select(1.0, abs(x), scaled_radial_flow(path)) * shell.mass / e;
+    if (m != 0) { proper = x * x; }
   } else {
-    let p = e * x * x + b;
-    let denominator = p - path.chart * v;
-    let delta = x * x - 2 * x + squared;
-    if (denominator == 0 && delta == 0) { return invalid; }
-    acceleration = 2 * (e * e - m) * x * x * x + 3 * m * x * x + quadratic * x + k;
-    let profile_denominator = x * x + path.plasma.y;
-    let fr = path.plasma.x * x * x / profile_denominator;
-    acceleration -= (x - 1) * fr + delta * path.plasma.x * x * path.plasma.y / (profile_denominator * profile_denominator);
-    if (denominator == 0) { drag = (p + path.chart * v) / delta; }
-    else { drag = (k + fr + m * x * x) / denominator; }
+    let denominator = shell.p - path.chart * v;
+    if (denominator == 0 && shell.delta == 0) { return invalid; }
+    if (denominator == 0) { drag = (shell.p + path.chart * v) / shell.delta; }
+    else { drag = shell.mass / denominator; }
     null_time = (x * x + a * a) * drag;
     if (m != 0) { proper = x * x + a * a * state.direction.z * state.direction.z; }
   }
   null_time += a * (l - a * e * (1 - state.direction.z * state.direction.z));
-  let rotation = a * (drag - e);
+  var rotation = a * (drag - e);
+  if (in_throat(path)) {
+    let rho = state.radial.x;
+    let slow = throat_rate(path, rho, v);
+    if (slow.y == 0) { return invalid; }
+    rotation = a * slow.x;
+    null_time = 2 * (e + slow.x) + rho * (2 + rho) * drag
+      + a * (l - a * e * (1 - state.direction.z * state.direction.z));
+  }
   let z = vec3f(0, 0, 1);
-  let radial = vec4f(v, acceleration, null_time, proper);
-  let direction = cross(state.angular, state.direction) + rotation * cross(z, state.direction);
-  let angular = a * a * (e * e - m) * state.direction.z * cross(state.direction, z)
-    + rotation * cross(z, state.angular);
-  return KerrDerivative(KerrOrbitState(radial, direction, angular),
-    all(abs(radial) < vec4f(3.4e38)) && all(abs(direction) < vec3f(3.4e38)) && all(abs(angular) < vec3f(3.4e38)));
-}
-
-fn kerr_offset(y: KerrOrbitState, d: KerrOrbitState, h: f32) -> KerrOrbitState {
-  return KerrOrbitState(y.radial + h * d.radial, y.direction + h * d.direction, y.angular + h * d.angular);
-}
-
-/**
- * Hermite interpolation over an accepted step using its endpoint derivatives.
- * Requires fraction t in [0,1]; n is normalized after interpolation. Reuses the
- * same geometric segment for events and material instead of solving a new ray.
- */
-fn kerr_interpolate(
-  start: KerrOrbitState,
-  end: KerrOrbitState,
-  start_rate: KerrOrbitState,
-  end_rate: KerrOrbitState,
-  h: f32,
-  t: f32
-) -> KerrOrbitState {
-  let h00 = (1 + 2 * t) * (1 - t) * (1 - t);
-  let h10 = t * (1 - t) * (1 - t);
-  let h01 = t * t * (3 - 2 * t);
-  let h11 = t * t * (t - 1);
-  return KerrOrbitState(
-    h00 * start.radial + h01 * end.radial + h * (h10 * start_rate.radial + h11 * end_rate.radial),
-    normalize(h00 * start.direction + h01 * end.direction + h * (h10 * start_rate.direction + h11 * end_rate.direction)),
-    h00 * start.angular + h01 * end.angular + h * (h10 * start_rate.angular + h11 * end_rate.angular));
-}
-
-fn kerr_rotate(v: vec3f, angle: f32) -> vec3f {
-  let c = cos(angle);
-  let s = sin(angle);
-  return vec3f(c * v.x - s * v.y, s * v.x + c * v.y, v.z);
-}
-
-/**
- * Return (a I, r*, valid), whose radial derivatives are a/Δ and (r²+a²)/Δ.
- * The final lane is zero at a horizon pole; transition only in a regular overlap.
- */
-fn kerr_chart_primitives(space: vec2f, radius: f32) -> vec3f {
-  let a = space.x;
-  let d = 1 - a * a - space.y * space.y;
-  let shifted = radius - 1;
-  let delta = shifted * shifted - d;
-  if (delta == 0) { return vec3f(0); }
-  var integral: f32;
-  if (d > 0) {
-    let root = sqrt(d);
-    integral = (log(abs(shifted - root)) - log(abs(shifted + root))) / (2 * root);
-  } else if (d == 0) { integral = -1 / shifted; }
-  else { let root = sqrt(-d); integral = (atan2(shifted, root) - 1.570796326794897) / root; }
-  return vec3f(a * integral, radius + log(abs(delta)) + (2 - space.y * space.y) * integral, 1);
-}
-
-/**
- * Recover ordinary null-chart state from a bifurcation patch away from its sphere.
- * Requires nonzero radial velocity; exact bifurcation placement has no finite w here.
- */
-fn kerr_regular(input: KerrOrbit) -> KerrOrbit {
-  var path = input;
-  let chart_data = path.bifurcation;
-  if (chart_data.z == 0 || path.state.radial.y == 0) { return path; }
-  let time = (path.state.radial.z + log(abs(path.state.radial.y))) / (path.chart * chart_data.z);
-  path.state.direction = kerr_rotate(path.state.direction, chart_data.w * time);
-  path.state.angular = kerr_rotate(path.state.angular, chart_data.w * time);
-  path.state.radial.z = time;
-  path.bifurcation = vec4f(0);
-  return path;
-}
-
-/** Finite chart transition at a zero-energy radial turn on the bifurcation sphere. */
-fn kerr_bifurcation_flip(input: KerrOrbit) -> KerrOrbit {
-  var path = input;
-  let chart_data = path.bifurcation;
-  let r = path.state.radial.x;
-  let a = path.space.x;
-  let difference = path.constants.y - a * path.constants.x;
-  let fr = path.plasma.x * r * r / (r * r + path.plasma.y);
-  let mass = difference * difference + path.constants.z + path.constants.w * r * r + fr;
-  let logarithm = log(abs(r - chart_data.y));
-  let horizon_scale = chart_data.x * chart_data.x + a * a;
-  let other_scale = chart_data.y * chart_data.y + a * a;
-  path.state.radial.z = -path.state.radial.z + 2 * chart_data.z * r - (1 + other_scale / horizon_scale) * logarithm - log(mass);
-  let angle = 2 * path.chart * chart_data.w * (r + 2 * logarithm);
-  path.state.direction = kerr_rotate(path.state.direction, angle);
-  path.state.angular = kerr_rotate(path.state.angular, angle);
-  path.chart = -path.chart;
-  return path;
-}
-
-/** Switch coordinate overlaps before their poles. Infinity is not a chart overlap. */
-fn kerr_condition(input: KerrOrbit) -> KerrOrbit {
-  var path = input;
-  var x = path.state.radial.x;
-  let squared = dot(path.space, path.space);
-  if (path.constants.x == 0 && path.space.x * path.constants.y == 0 && squared < 1 && x != 0) {
-    var r = x;
-    if (path.inverse) { r = 1 / x; }
-    let outer = 1 + sqrt(1 - squared);
-    let inner = squared / outer;
-    let is_outer = r >= 1 || inner == 0;
-    let radius = select(inner, outer, is_outer);
-    let other = select(outer, inner, is_outer);
-    if (path.bifurcation.z != 0 && path.bifurcation.x == radius) { return path; }
-    path = kerr_regular(path);
-    var velocity = path.state.radial.y;
-    if (path.inverse) { velocity = -velocity * r * r; }
-    if (velocity != 0) {
-      let scale = radius * radius + path.space.x * path.space.x;
-      let kappa = (radius - 1) / scale;
-      let omega = path.space.x / scale;
-      let time = path.state.radial.z;
-      path.state.direction = kerr_rotate(path.state.direction, -omega * time);
-      path.state.angular = kerr_rotate(path.state.angular, -omega * time);
-      path.state.radial = vec4f(r, velocity, path.chart * kappa * time - log(abs(velocity)), path.state.radial.w);
-      path.bifurcation = vec4f(radius, other, kappa, omega);
-      path.inverse = false;
-      return path;
-    }
-  }
-  if (abs(x) > 1) {
-    path.state.radial.x = 1 / x;
-    path.state.radial.y = -path.state.radial.y / (x * x);
-    path.inverse = !path.inverse;
-    x = path.state.radial.x;
-  }
-  let a = path.space.x;
-  let b = a * (a * path.constants.x - path.constants.y);
-  var p = path.constants.x * x * x + b;
-  var v = path.state.radial.y;
-  if (path.inverse) { p = path.constants.x + b * x * x; v = -v; }
-  if (path.chart * p * v <= 0) { return path; }
-  if (path.inverse && x == 0) { return path; }
-  var radius = x;
-  if (path.inverse) { radius = 1 / x; }
-  let primitive = kerr_chart_primitives(path.space, radius);
-  if (primitive.z == 0) { return path; }
-  let angle = -2 * path.chart * primitive.x;
-  path.state.direction = kerr_rotate(path.state.direction, angle);
-  path.state.angular = kerr_rotate(path.state.angular, angle);
-  path.state.radial.z -= 2 * path.chart * primitive.y;
-  path.chart = -path.chart;
-  return path;
-}
-
-/**
- * Recover the future affine tangent in Cartesian KS components at a regular finite point.
- * The caller must exclude reciprocal infinity, exact bifurcation points, and invalid derivatives.
- */
-fn kerr_tangent(input: KerrOrbit) -> vec4f {
-  let path = kerr_regular(input);
-  var r = path.state.radial.x;
-  var v = path.state.radial.y;
-  if (path.inverse) { r = 1 / r; v = -v * r * r; }
-  let derivative = kerr_derivative(path, path.state).state;
-  let sigma = r * r + path.space.x * path.space.x * path.state.direction.z * path.state.direction.z;
-  let spatial = v * path.state.direction + r * derivative.direction +
-    path.chart * path.space.x * cross(vec3f(0, 0, 1), derivative.direction);
-  return vec4f(derivative.radial.z - path.chart * v, spatial) / sigma;
-}
-
-/**
- * Update one valid adjoining block: lanes are (kind, universe, stationary side).
- * Kinds 0–5 are exterior, black hole, interior, white hole, naked, disconnected.
- * radial_sign is future-oriented even when the numerical step traces backward.
- */
-fn kerr_cross_block(block: vec3i, outer: bool, radial_sign: f32, side: i32, extremal: bool) -> vec3i {
-  if (extremal) {
-    if (block.x == 0) { return vec3i(2, block.y - i32(radial_sign > 0), side); }
-    return vec3i(0, block.y + i32(radial_sign > 0), side);
-  }
-  if (outer) {
-    if (block.x == 0) { return vec3i(select(3, 1, radial_sign < 0), block.y, 0); }
-    return vec3i(0, block.y, side);
-  }
-  if (block.x == 1) { return vec3i(2, block.y, side); }
-  if (block.x == 3) { return vec3i(2, block.y - 1, side); }
-  return vec3i(select(3, 1, radial_sign < 0), block.y + i32(radial_sign > 0), 0);
-}
-
-fn kerr_continue_block(path: KerrOrbit, end: KerrOrbitState, h: f32, initial: vec3i) -> vec3i {
-  if (path.bifurcation.z != 0) {
-    if (path.state.radial.y == 0 || sign(path.state.radial.y) == sign(end.radial.y)) { return initial; }
-    let outer = path.bifurcation.x > path.bifurcation.y;
-    let increment = select(select(-1, 1, initial.x == 1), 0, outer);
-    return vec3i(select(1, 3, initial.x == 1), initial.y + increment, 0);
-  }
-  let squared = dot(path.space, path.space);
-  if (squared > 1 || initial.x == 5) { return initial; }
-  let outer = 1 + sqrt(1 - squared);
-  let inner = squared / outer;
-  let radial_sign = sign((end.radial.x - path.state.radial.x) * h * select(1.0, -1.0, path.inverse));
-  let inward = (end.radial.x - path.state.radial.x) * select(1.0, -1.0, path.inverse) < 0;
-  var block = initial;
-  for (var i = 0u; i < 2u; i++) {
-    let is_outer = (i == 0u) == inward;
-    if (!is_outer && (inner == 0 || squared == 1)) { continue; }
-    var radius = inner;
-    if (is_outer) { radius = outer; }
-    var coordinate = radius;
-    if (path.inverse) { coordinate = 1 / radius; }
-    if (path.state.radial.x == coordinate) {
-      if (end.radial.x == coordinate) { continue; }
-      let outside = (end.radial.x - coordinate) * select(1.0, -1.0, path.inverse) > 0;
-      let stationary = select(!outside, outside, is_outer);
-      let current_stationary = select(block.x == 2, block.x == 0, is_outer);
-      if (stationary == current_stationary) { continue; }
-    } else if (sign(path.state.radial.x - coordinate) == sign(end.radial.x - coordinate)) { continue; }
-    let p = path.constants.x * (radius * radius + path.space.x * path.space.x) - path.space.x * path.constants.y;
-    block = kerr_cross_block(block, is_outer, radial_sign, select(-1, 1, p >= 0), squared == 1);
-  }
-  return block;
-}
-
-struct KerrStep {
-  state: KerrOrbitState,
-  error: f32,
-  valid: bool,
-}
-
-/** Radial first integral and its half derivative in the active polynomial coordinate. */
-fn kerr_radial_shell(path: KerrOrbit, x: f32) -> vec2f {
-  let e = path.constants.x;
-  let a = path.space.x;
-  let squared = dot(path.space, path.space);
-  let b = a * (a * e - path.constants.y);
-  let k = (path.constants.y - a * e) * (path.constants.y - a * e) + path.constants.z;
-  let m = path.constants.w;
-  var p = e * x * x + b;
-  var delta = x * x - 2 * x + squared;
-  var mass = k + m * x * x;
-  var p_gradient = 2 * e * x;
-  var delta_gradient = 2 * (x - 1);
-  var mass_gradient = 2 * m * x;
-  if (path.inverse) {
-    p = e + b * x * x;
-    delta = 1 - 2 * x + squared * x * x;
-    mass = k * x * x + m;
-    p_gradient = 2 * b * x;
-    delta_gradient = 2 * (squared * x - 1);
-    mass_gradient = 2 * k * x;
-    if (path.plasma.x > 0) {
-      let denominator = 1 + path.plasma.y * x * x;
-      mass += path.plasma.x * x * x / denominator;
-      mass_gradient += 2 * path.plasma.x * x / (denominator * denominator);
-    }
-  } else {
-    if (path.plasma.x > 0) {
-      let denominator = x * x + path.plasma.y;
-      mass += path.plasma.x * x * x / denominator;
-      mass_gradient += 2 * path.plasma.x * path.plasma.y * x / (denominator * denominator);
-    }
-  }
-  if (squared <= 1) {
-    // Use the same representable horizons as atlas transitions; subtraction of r²−2r+a²+q²
-    // can otherwise change the sign of Delta immediately beside a horizon.
-    let outer = 1 + sqrt(1 - squared);
-    let inner = squared / outer;
-    if (path.inverse) { delta = (1 - outer * x) * (1 - inner * x); }
-    else { delta = (x - outer) * (x - inner); }
-  }
-  return vec2f(p * p - delta * mass, p * p_gradient - (delta_gradient * mass + delta * mass_gradient) / 2);
-}
-
-struct RadialProjection {
-  state: KerrOrbitState,
-  valid: bool,
-}
-
-/**
- * Project the radial endpoint onto its conserved first integral. Newton corrections follow the
- * scaled normal in (coordinate, velocity), so velocity carries the correction on radial legs
- * while coordinate carries it at a simple turn. An uncorrectable gradient rejects the trial;
- * exhausting subsequent work remains unresolved.
- */
-fn kerr_project_radial(path: KerrOrbit, input: KerrOrbitState) -> RadialProjection {
-  if (path.bifurcation.z != 0) { return RadialProjection(input, true); }
-  var state = input;
-  let scale = 1 + abs(input.radial.xy);
-  for (var iteration = 0u; iteration < 3u; iteration++) {
-    let shell = kerr_radial_shell(path, state.radial.x);
-    let residual = shell.x - state.radial.y * state.radial.y;
-    if (residual == 0) { break; }
-    let gradient = 2 * vec2f(shell.y, -state.radial.y) * scale;
-    if (!all(abs(gradient) < vec2f(3.4e38)) || !(abs(residual) < 3.4e38)) { return RadialProjection(input, false); }
-    let magnitude = max(abs(gradient.x), abs(gradient.y));
-    if (!(magnitude > 0)) { return RadialProjection(input, false); }
-    let normalized = gradient / magnitude;
-    let change = (residual / magnitude) / dot(normalized, normalized) * normalized * scale;
-    let next = state.radial.xy - change;
-    if (!all(abs(next) < vec2f(3.4e38))) { return RadialProjection(input, false); }
-    if (all(next == state.radial.xy)) { break; }
-    state.radial = vec4f(next, state.radial.zw);
-  }
-  return RadialProjection(state, true);
-}
-
-/** Bogacki–Shampine 3(2); four evaluations and an explicit local error estimate. */
-fn kerr_step(path: KerrOrbit, h: f32) -> KerrStep {
-  let invalid = KerrStep(path.state, 0, false);
-  let k1 = kerr_derivative(path, path.state);
-  if (!k1.valid) { return invalid; }
-  let k2 = kerr_derivative(path, kerr_offset(path.state, k1.state, h / 2));
-  if (!k2.valid) { return invalid; }
-  let k3 = kerr_derivative(path, kerr_offset(path.state, k2.state, 3 * h / 4));
-  if (!k3.valid) { return invalid; }
-  let unprojected = kerr_offset(kerr_offset(kerr_offset(path.state, k1.state, 2 * h / 9), k2.state, h / 3), k3.state, 4 * h / 9);
-  let projection = kerr_project_radial(path, unprojected);
-  if (!projection.valid) { return invalid; }
-  let state = projection.state;
-  let k4 = kerr_derivative(path, state);
-  if (!k4.valid) { return invalid; }
-  let difference = kerr_offset(kerr_offset(kerr_offset(kerr_offset(
-    KerrOrbitState(), k1.state, -5 * h / 72),
-    k2.state, h / 12), k3.state, h / 9), k4.state, -h / 8);
-  let r = max(abs(difference.radial), abs(state.radial - unprojected.radial)) / (1 + abs(state.radial));
-  let n = abs(difference.direction);
-  let j = abs(difference.angular) / (1 + abs(state.angular));
-  let error = max(max(max(r.x, r.y), max(r.z, r.w)), max(max(n.x, max(n.y, n.z)), max(j.x, max(j.y, j.z))));
-  return KerrStep(state, error, true);
-}
-
-/** Multiplicative controller for a 3(2) trial; invalid trials never evaluate an error ratio. */
-fn kerr_step_scale(valid: bool, error: f32, tolerance: f32) -> f32 {
-  if (!valid) { return 0.25; }
-  if (error == 0) { return 2; }
-  return clamp(0.9 * pow(tolerance / error, 1.0 / 3.0), 0.1, 2.0);
+  let radial = vec4f(v, shell.acceleration, null_time, proper);
+  let direction = cross(state.angular, state.direction);
+  let angular = a * a * (e * e - m) * state.direction.z * cross(state.direction, z);
+  return KerrDerivative(KerrOrbitState(radial, direction, angular, rotation, 0),
+    abs(rotation) < 3.4e38 && all(abs(radial) < vec4f(3.4e38)) && all(abs(direction) < vec3f(3.4e38)) && all(abs(angular) < vec3f(3.4e38)));
 }

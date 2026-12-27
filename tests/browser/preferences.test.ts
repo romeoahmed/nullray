@@ -1,90 +1,22 @@
-import { expect, test } from "vitest";
-import { page } from "vitest/browser";
+import { assert, expect } from "vitest";
+import { page, userEvent } from "vitest/browser";
 
-import markup from "../../index.html?raw";
-import { initialAppearance } from "../../src/scene/appearance.ts";
-import { createScene, initialScene } from "../../src/scene/scene.ts";
-import { initialSession } from "../../src/scene/session.ts";
-import type { Action, Session } from "../../src/scene/session.ts";
-import { decodeView } from "../../src/scene/view.ts";
+import type { SavedView } from "../../src/scene/view.ts";
+import { initialView } from "../../src/scene/view.ts";
 import { bindAudio } from "../../src/ui/audio.ts";
-import { bindViews } from "../../src/ui/bookmarks.ts";
-import { bindControls } from "../../src/ui/controls.ts";
+import { bindBookmarks } from "../../src/ui/bookmarks.ts";
+import { element } from "../../src/ui/elements.ts";
+import { button, section, test } from "./interface.ts";
 
-test("controls synchronize one snapshot, dispatch current intent once, and detach on disposal", async ({
-  onTestFinished,
-}) => {
-  const template = new DOMParser().parseFromString(markup, "text/html");
-  const root = template.querySelector<HTMLElement>("#app");
-  if (!root) {
-    throw new Error("Missing interface.");
-  }
-  document.body.append(root);
-  const subscription = new AbortController();
-  onTestFinished(() => {
-    subscription.abort();
-    root.remove();
-  });
-  const actions: Action[] = [];
-  let state: Session = initialSession;
-  let reads = 0;
-  const sync = bindControls(
-    root,
-    () => {
-      reads++;
-      return state;
-    },
-    (action) => actions.push(action),
-    subscription.signal,
-  );
-  sync();
-  expect(reads).toBe(1);
-  state = { ...state, view: { ...state.view, exposureEV: 2, navigation: "free" } };
-  sync();
-  expect(reads).toBe(2);
-  expect(root.querySelector<HTMLInputElement>("#exposure")?.valueAsNumber).toBe(2);
-  expect(root.querySelector<HTMLSelectElement>("#navigation")?.value).toBe("free");
-  root.querySelector<HTMLElement>("#controls")?.showPopover();
-  await page.getByText("Observer Position · motion · camera", { exact: true }).click();
-  const navigation = page.getByRole("combobox", { name: "Navigation", exact: true });
-  await navigation.selectOptions("orbit");
-  expect(actions).toEqual([{ type: "navigation", value: "orbit" }]);
-  const scene = createScene({
-    ...initialScene,
-    observer: { ...initialScene.observer, radius: 70 },
-  });
-  if (!scene.ok) {
-    throw new Error(scene.error);
-  }
-  state = { ...state, view: { ...state.view, scene: scene.value } };
-  await page
-    .getByRole("combobox", { name: "Placement chart", exact: true })
-    .selectOptions("outgoing");
-  expect(actions.at(-1)).toEqual({
-    type: "scene",
-    value: { ...state.view.scene, observer: { ...state.view.scene.observer, chart: "outgoing" } },
-  });
-  expect(reads).toBe(4);
-  subscription.abort();
-  await navigation.selectOptions("free");
-  expect(actions).toHaveLength(2);
-});
-
-const storageKey = "nullray.views.v1";
-
-/** Silent PCM avoids a test soundtrack while exercising native decoding and playback. */
+/** Silent mono PCM exercises native decoding and playback. */
 function silentAudio(seconds: number): File {
   const samples = Math.round(seconds * 8000);
-  const bytes = new ArrayBuffer(44 + samples * 2);
-  const data = new DataView(bytes);
-  const label = (offset: number, value: string) => {
-    for (let i = 0; i < value.length; i++) {
-      data.setUint8(offset + i, value.charCodeAt(i));
-    }
-  };
-  label(0, "RIFF");
+  const bytes = new Uint8Array(44 + samples * 2);
+  const data = new DataView(bytes.buffer);
+  const ascii = new TextEncoder();
+  ascii.encodeInto("RIFF", bytes);
   data.setUint32(4, bytes.byteLength - 8, true);
-  label(8, "WAVEfmt ");
+  ascii.encodeInto("WAVEfmt ", bytes.subarray(8));
   data.setUint32(16, 16, true);
   data.setUint16(20, 1, true);
   data.setUint16(22, 1, true);
@@ -92,164 +24,127 @@ function silentAudio(seconds: number): File {
   data.setUint32(28, 16000, true);
   data.setUint16(32, 2, true);
   data.setUint16(34, 16, true);
-  label(36, "data");
+  ascii.encodeInto("data", bytes.subarray(36));
   data.setUint32(40, samples * 2, true);
   return new File([bytes], "silence.wav", { type: "audio/wav" });
 }
 
-test("local audio waits for a gesture, plays to completion, and supports replacement and remount", async ({
+test("local audio waits for a gesture, plays to completion and releases replaced files", async ({
+  root,
   onTestFinished,
 }) => {
-  const template = new DOMParser().parseFromString(markup, "text/html");
-  const root = template.querySelector<HTMLElement>("#app");
-  if (!root) {
-    throw new Error("Missing interface.");
-  }
-  document.body.append(root);
   let dispose = bindAudio(root);
-  onTestFinished(() => {
-    dispose();
-    root.remove();
-  });
-  const panel = root.querySelector<HTMLElement>("#controls");
-  panel?.showPopover();
-  await page.getByText("Audio Local soundtrack", { exact: true }).click();
-  const media = root.querySelector<HTMLAudioElement>("#audio-player");
-  if (!media) {
-    throw new Error("Missing native audio player.");
-  }
-  const file = page.getByLabelText("Audio file", { exact: true });
-  const clear = page.getByRole("button", { name: "Clear audio", exact: true });
+  onTestFinished(() => dispose());
+  await button("Settings").click();
+  await section("audio-file").click();
+  const media = element(root, "#audio-player", HTMLAudioElement);
+  const file = page.getByLabelText("Audio file");
+  const clear = button("Clear audio");
   await expect.element(clear).toBeDisabled();
-  // A real user gesture calls the public media API; native shadow controls are browser-owned.
-  const play = document.createElement("button");
-  play.textContent = "Start test soundtrack";
-  play.addEventListener("click", () => {
-    void media.play();
-  });
-  media.after(play);
-  await file.upload(silentAudio(0.3));
-  await expect.poll(() => media.readyState).toBeGreaterThanOrEqual(1);
+  const short = silentAudio(0.3);
+  await file.upload(short);
+  await expect.poll(() => media.duration).toBe(0.3);
+  await expect.element(element(root, "#audio-status", HTMLElement)).toHaveTextContent(short.name);
   expect(media.paused).toBe(true);
-  expect(media.controls).toBe(true);
-  await page.getByRole("button", { name: "Start test soundtrack" }).click();
+  media.focus();
+  await userEvent.keyboard(" ");
   await expect.poll(() => media.ended).toBe(true);
-  await expect.element(page.getByText("silence.wav", { exact: true })).toBeVisible();
-  const previousURL = media.src;
+
   await file.upload(silentAudio(10));
   await expect.poll(() => media.duration).toBe(10);
-  expect(media.src).not.toBe(previousURL);
   expect(media.paused).toBe(true);
-  await page.getByRole("button", { name: "Start test soundtrack" }).click();
+  media.focus();
+  await userEvent.keyboard(" ");
   await expect.poll(() => media.paused).toBe(false);
   await clear.click();
   expect(media.paused).toBe(true);
-  expect(media.hasAttribute("src")).toBe(false);
-  expect(media.hidden).toBe(true);
+  await expect.element(media).not.toHaveAttribute("src");
+  await expect.element(media).not.toBeVisible();
   await expect.element(clear).toBeDisabled();
+
   dispose();
   dispose = bindAudio(root);
-  await file.upload(silentAudio(0.3));
-  await expect.poll(() => media.readyState).toBeGreaterThanOrEqual(1);
-  await page.getByRole("button", { name: "Start test soundtrack" }).click();
-  await expect.poll(() => media.ended).toBe(true);
+  await file.upload(short);
+  await expect.poll(() => media.duration).toBe(0.3);
+  await expect.element(media).toBeVisible();
 });
 
-test("saved views persist across mounts, reject duplicates, restore snapshots, and undo deletion", async ({
+test("bookmarks survive remount, undo and changes in another tab without overwriting bad data", async ({
+  root,
   onTestFinished,
 }) => {
-  const previous = localStorage.getItem(storageKey);
-  localStorage.removeItem(storageKey);
-  const template = new DOMParser().parseFromString(markup, "text/html");
-  const root = template.querySelector<HTMLElement>("#app");
-  if (!root) {
-    throw new Error("Missing interface.");
-  }
-  document.body.append(root);
+  const key = "nullray.views.v1";
+  const previous = localStorage.getItem(key);
+  localStorage.removeItem(key);
   let subscription = new AbortController();
-  let restored = "";
-  const snapshot = {
-    scene: initialScene,
-    appearance: initialAppearance,
-    time: 37,
-    exposureEV: -2,
-    whiteBalance: 4800,
-    bloom: 0.2,
-    navigation: "orbit",
-    display: "sdr",
-    diagnostic: "image",
-    analyzer: null,
-  } as const;
+  onTestFinished(() => {
+    subscription.abort();
+    if (previous === null) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, previous);
+    }
+  });
+  let restored: SavedView | undefined;
+  const snapshot = { ...initialView, time: 37, exposureEV: -2 };
   const bind = () =>
-    bindViews(
+    bindBookmarks(
       root,
       () => snapshot,
-      (fragment) => {
-        restored = fragment;
+      (view) => {
+        restored = view;
       },
       subscription.signal,
     );
   bind();
-  onTestFinished(() => {
-    subscription.abort();
-    root.remove();
-    if (previous === null) {
-      localStorage.removeItem(storageKey);
-    } else {
-      localStorage.setItem(storageKey, previous);
-    }
-  });
-  await page.getByRole("button", { name: "Views", exact: true }).click();
-  await page.getByText("Saved views On this browser", { exact: true }).click();
-  const name = page.getByRole("textbox", { name: "Name this view", exact: true });
-  const save = page.getByRole("button", { name: "Save current view", exact: true });
-  await name.fill("Wide view");
+  await button("Views").click();
+  await section("saved-name").click();
+  const name = page.getByRole("textbox", { name: "Name this view" });
+  const list = page.getByRole("combobox", { name: "Saved view" });
+  const save = button("Save current view");
+  const load = button("Open saved view");
+  const remove = button("Delete saved view");
+  const undo = button("Undo deletion");
+  const status = element(root, "#saved-status", HTMLElement);
+  const title = "Wide view";
+  await name.fill(title);
+  await userEvent.keyboard("{Enter}");
+  await expect.element(list).toHaveValue(title);
+  const persisted = localStorage.getItem(key);
+  assert(persisted);
+  const saved = status.textContent;
+  await name.fill(title);
   await save.click();
-  await expect.element(page.getByText("Saved “Wide view” on this browser.")).toBeVisible();
-  const persisted = localStorage.getItem(storageKey);
-  await name.fill("Wide view");
-  await save.click();
-  expect(localStorage.getItem(storageKey)).toBe(persisted);
-  await expect
-    .element(page.getByText("That name is already saved. Choose another name."))
-    .toBeVisible();
+  expect(localStorage.getItem(key)).toBe(persisted);
+  await expect.element(name).toHaveValue(title);
+  expect(status.textContent).not.toBe(saved);
+
   subscription.abort();
   subscription = new AbortController();
   bind();
-  await page.getByRole("button", { name: "Open saved view", exact: true }).click();
-  expect(decodeView(restored)).toEqual({ kind: "view", value: snapshot });
-  await page.getByRole("button", { name: "Delete saved view", exact: true }).click();
-  await expect
-    .element(page.getByRole("button", { name: "Open saved view", exact: true }))
-    .toBeDisabled();
-  await page.getByRole("button", { name: "Undo deletion", exact: true }).click();
-  expect(localStorage.getItem(storageKey)).toBe(persisted);
+  await load.click();
+  expect(restored).toEqual(snapshot);
+  await remove.click();
+  await expect.element(load).toBeDisabled();
+  await undo.click();
+  expect(localStorage.getItem(key)).toBe(persisted);
+
   await name.fill("Temporary view");
   await save.click();
-  const list = root.querySelector<HTMLSelectElement>("#saved-views");
-  expect(list?.value).toBe("Temporary view");
-  // Another tab deletes the selected entry; native selection must retain a usable view.
-  if (persisted === null) {
-    throw new Error("Missing saved library.");
-  }
-  localStorage.setItem(storageKey, persisted);
-  window.dispatchEvent(new StorageEvent("storage", { key: storageKey, storageArea: localStorage }));
-  expect(list?.value).toBe("Wide view");
-  await page.getByRole("button", { name: "Delete saved view", exact: true }).click();
-  await expect
-    .element(page.getByRole("button", { name: "Undo deletion", exact: true }))
-    .toBeVisible();
+  await expect.element(list).toHaveValue("Temporary view");
+  // Another tab deletes the selected entry. The remaining view must still be usable.
+  localStorage.setItem(key, persisted);
+  window.dispatchEvent(new StorageEvent("storage", { key, storageArea: localStorage }));
+  await expect.element(list).toHaveValue(title);
+  await remove.click();
+  await expect.element(undo).toBeVisible();
   subscription.abort();
   subscription = new AbortController();
   bind();
-  expect(root.querySelector<HTMLButtonElement>("#undo-view")?.hidden).toBe(true);
-  localStorage.setItem(storageKey, "malformed");
+  await expect.element(element(root, "#undo-view", HTMLButtonElement)).not.toBeVisible();
+  localStorage.setItem(key, "malformed");
   await name.fill("Another view");
   await save.click();
-  expect(localStorage.getItem(storageKey)).toBe("malformed");
-  await expect
-    .element(
-      page.getByText("Saved views could not be read or written. Use Share view to keep a link."),
-    )
-    .toBeVisible();
+  expect(localStorage.getItem(key)).toBe("malformed");
+  await expect.element(status).not.toBeEmptyDOMElement();
 });

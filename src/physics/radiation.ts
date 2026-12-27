@@ -1,7 +1,8 @@
 import { cie1931 } from "../data/cie1931.ts";
+import { circularOrbit } from "./circular-orbits.ts";
+import type { KerrMetric } from "./geometry.ts";
 import type { MotionConstants } from "./motion.ts";
-import { circularOrbit } from "./spacetime.ts";
-import type { Spacetime } from "./spacetime.ts";
+import { boltzmannConstant, planckConstant, speedOfLight } from "./units.ts";
 import type { Vec3 } from "./vector.ts";
 
 /**
@@ -37,10 +38,35 @@ export function planck(wavelength: number, temperature: number): number {
   if (temperature === 0) {
     return 0;
   }
-  const h = 6.62607015e-34;
-  const c = 299792458;
-  const k = 1.380649e-23;
+  const h = planckConstant;
+  const c = speedOfLight;
+  const k = boltzmannConstant;
   return (2 * h * c * c) / (wavelength ** 5 * Math.expm1((h * c) / (wavelength * k * temperature)));
+}
+
+// Factor the wavelength-only part of Planck's law out of repeated
+// catalogue quadratures. Use hc/(λk) in kelvin. Each XYZ
+// coefficient includes 2hc²/λ⁵ and one trapezoidal wavelength weight.
+const visibleBand = cie1931.map(([x, y, z], i) => {
+  const wavelength = (360 + i) * 1e-9;
+  const width = i === 0 || i === cie1931.length - 1 ? 0.5e-9 : 1e-9;
+  const scale = (2 * planckConstant * speedOfLight ** 2 * width) / wavelength ** 5;
+  const quantumTemperature = (planckConstant * speedOfLight) / (wavelength * boltzmannConstant);
+  return { quantumTemperature, x: scale * x, y: scale * y, z: scale * z };
+});
+
+/** Integrate a photon occupation against the weighted CIE matching functions. */
+function integrateVisible(occupation: (quantumTemperature: number) => number): Vec3 {
+  let x = 0;
+  let y = 0;
+  let z = 0;
+  for (const row of visibleBand) {
+    const count = occupation(row.quantumTemperature);
+    x += count * row.x;
+    y += count * row.y;
+    z += count * row.z;
+  }
+  return [x, y, z];
 }
 
 /**
@@ -50,17 +76,10 @@ export function planck(wavelength: number, temperature: number): number {
  * @returns Unnormalized XYZ radiance, including the nanometre-to-metre integration factor.
  */
 export function blackbodyXYZ(temperature: number): Vec3 {
-  let x = 0;
-  let y = 0;
-  let z = 0;
-  for (const [i, match] of cie1931.entries()) {
-    const endpointWeight = i === 0 || i === cie1931.length - 1 ? 0.5 : 1;
-    const power = planck((360 + i) * 1e-9, temperature) * 1e-9 * endpointWeight;
-    x += power * match[0];
-    y += power * match[1];
-    z += power * match[2];
+  if (temperature === 0) {
+    return [0, 0, 0];
   }
-  return [x, y, z];
+  return integrateVisible((quantumTemperature) => 1 / Math.expm1(quantumTemperature / temperature));
 }
 
 /** Linear sRGB primaries/D65 matrix; the emitted spectrum is not white-balanced. */
@@ -81,7 +100,7 @@ export function xyzToLinearRGB([x, y, z]: Vec3): Vec3 {
  * Zero and negative Killing energy remain admissible; source-block orientation is not handled here.
  */
 export function diskFrequencyRatio(
-  space: Spacetime,
+  space: KerrMetric,
   photon: Pick<MotionConstants, "energy" | "angularMomentum">,
   radius: number,
   direction: 1 | -1,
@@ -94,34 +113,31 @@ export function diskFrequencyRatio(
   return energy > 0 && Number.isFinite(energy) ? 1 / energy : undefined;
 }
 
-/** Caller-owned RGBA storage sampled uniformly in log temperature. */
-export interface BlackbodyTable {
-  readonly data: Float32Array;
-  readonly minimum: number;
-  readonly maximum: number;
-  readonly size: number;
-}
-
 /**
- * Tabulate scene-linear sRGB radiance with the common normalization `Y(6500 K) = 1`.
+ * Tabulate CIE-integrated radiance divided by T exp(−Θ/T), normalized to
+ * Y(6500 K) = 1 after restoring the factor. Rows are signed linear RGB plus
+ * padding. The caller owns the returned storage.
  *
  * @remarks
- * The 1024 rows span 100–1,000,000 K uniformly in log temperature, matching
- * WGSL lookup bounds. Shift temperature once; do not renormalize rows or add
- * a second frequency-power multiplier after lookup.
- *
- * @returns Caller-owned f32 RGBA rows; alpha is one and signed RGB is preserved.
+ * Sample uniformly in log(1 + Θ/T) down to 100 K. The first row is the
+ * analytic Rayleigh–Jeans slope at 1/T = 0. Θ = 21,000 K reduces interpolation
+ * curvature in the visible band. It is a numerical scale, independent of the
+ * light source and the detector white point.
  */
-export function createBlackbodyTable(): BlackbodyTable {
-  const size = 1024;
-  const minimum = 100;
-  const maximum = 1000000;
+export function createBlackbodyTable(): Float32Array<ArrayBuffer> {
+  const size = 512;
+  const theta = 21_000;
+  const step = Math.log1p(theta / 100) / (size - 1);
   const normalization = blackbodyXYZ(6500)[1];
   const data = new Float32Array(size * 4);
+  // In the Rayleigh–Jeans limit the occupation per kelvin tends to λk/(hc).
+  const slope = integrateVisible((quantumTemperature) => 1 / quantumTemperature);
   for (let i = 0; i < size; i++) {
-    const temperature = minimum * (maximum / minimum) ** (i / (size - 1));
-    const rgb = xyzToLinearRGB(blackbodyXYZ(temperature));
-    data.set([rgb[0] / normalization, rgb[1] / normalization, rgb[2] / normalization, 1], i * 4);
+    const u = Math.expm1(step * i);
+    const temperature = i === 0 ? 0 : theta / u;
+    const rgb = xyzToLinearRGB(i === 0 ? slope : blackbodyXYZ(temperature));
+    const scale = i === 0 ? normalization : normalization * temperature * Math.exp(-u);
+    data.set([rgb[0] / scale, rgb[1] / scale, rgb[2] / scale], i * 4);
   }
-  return { data, minimum, maximum, size };
+  return data;
 }

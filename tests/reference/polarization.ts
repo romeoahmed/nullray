@@ -1,6 +1,6 @@
 import { combine, contract, inner, lower, raise } from "../../src/physics/geometry.ts";
 import type { FourVector, KerrGeometry } from "../../src/physics/geometry.ts";
-import type { Spacetime } from "../../src/physics/spacetime.ts";
+import type { Spacetime } from "../../src/physics/geometry.ts";
 
 /** Conserved real and imaginary contractions with the principal tensor and its Hodge dual. */
 export interface WalkerPenrose {
@@ -25,7 +25,7 @@ export interface PolarizationScreen {
  *
  * @returns Two covectors to pair with a screen tangent.
  */
-export function principalContractions(
+function principalContractions(
   space: Spacetime,
   geometry: KerrGeometry,
   photon: FourVector,

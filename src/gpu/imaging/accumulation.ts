@@ -1,112 +1,124 @@
 import { compileShader } from "../device.ts";
 import source from "../wgsl/passes/accumulate.wgsl?raw";
 import { createCoverageReader } from "./coverage.ts";
+import type { SampleBatch } from "./sampling.ts";
+import type { DetectorTile } from "./tiles.ts";
 
 /**
- * Compile shared accumulation/coverage pipelines and return a factory for independent histories.
- *
- * @remarks
- * The factory borrows the device; each history owns its uniforms and lazy f32/f16
- * targets. Dispose every history before the device. Index zero resets only that
- * history; missing weight is never renormalized away.
+ * Accumulate I/Q/U into a full-resolution f32 history. This owner borrows the device
+ * and owns the history, one tile of prior values and the uniform. Resizing starts at zero.
  */
-export async function createAccumulationFactory(device: GPUDevice) {
-  const module = await compileShader(device, source, "radiance accumulation");
+export async function createAccumulation(device: GPUDevice) {
+  const module = await compileShader(device, source, "Stokes accumulation");
   const pipeline = await device.createComputePipelineAsync({ layout: "auto", compute: { module } });
   const readCoverage = await createCoverageReader(device);
-  return function createHistory() {
-    using owned = new DisposableStack();
-    const uniform = owned.adopt(
-      device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
-      (value) => value.destroy(),
-    );
-    const parameters = new Uint32Array(4);
-    let samples = 0;
-    let boundSource: GPUTexture | undefined;
-    let bindings: GPUBindGroup | undefined;
-    let target:
-      | {
-          readonly resources: DisposableStack;
-          readonly width: number;
-          readonly height: number;
-          readonly history: GPUTexture;
-          readonly output: GPUTexture;
-        }
-      | undefined;
-    owned.defer(() => {
-      target?.resources.dispose();
-      target = undefined;
-    });
-    const lifetime = owned.move();
-    return {
-      /**
-       * Encode the next sample, with integer index 0–63; zero starts a new sequence.
-       *
-       * @remarks
-       * Submit before another encode updates the shared uniform. Resizing requires
-       * index zero. The returned texture is borrowed, overwritten on later encodes,
-       * and destroyed on resize/disposal.
-       */
-      encode(encoder: GPUCommandEncoder, radiance: GPUTexture, index: number): GPUTexture {
-        const { width, height } = radiance;
-        if (!target || target.width !== width || target.height !== height) {
-          using resources = new DisposableStack();
-          const texture = (format: GPUTextureFormat) =>
-            resources.adopt(
-              device.createTexture({
-                size: [width, height],
-                format,
-                usage:
-                  GPUTextureUsage.TEXTURE_BINDING |
-                  GPUTextureUsage.STORAGE_BINDING |
-                  GPUTextureUsage.COPY_SRC,
-              }),
-              (value) => value.destroy(),
-            );
-          const previous = target;
-          target = {
-            width,
-            height,
-            history: texture("rgba32float"),
-            output: texture("rgba16float"),
-            resources: resources.move(),
-          };
-          previous?.resources.dispose();
+  const uniform = device.createBuffer({
+    size: 32,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  });
+  const parameters = new Uint32Array(8);
+  let samples = 0;
+  let bound: GPUTexture | undefined;
+  let bindings: GPUBindGroup | undefined;
+  let target: GPUTexture | undefined;
+  let prior: GPUTexture | undefined;
+
+  function clear() {
+    prior?.destroy();
+    prior = undefined;
+    target?.destroy();
+    target = undefined;
+    bindings = undefined;
+    bound = undefined;
+    samples = 0;
+  }
+
+  return {
+    /**
+     * Encode the same batch and core as the optical pass. Submit before the next call.
+     * The input contains a side × side block of samples per pixel, including the halo.
+     * Index zero starts a new sequence. The returned I/Q/U array is borrowed and
+     * readable as a full batch only after the final core has completed.
+     */
+    encode(
+      encoder: GPUCommandEncoder,
+      sourceImage: GPUTexture,
+      { first, side }: Pick<SampleBatch, "first" | "side">,
+      tile?: DetectorTile,
+    ): GPUTexture {
+      const width = tile?.rasterWidth ?? sourceImage.width / side;
+      const height = tile?.rasterHeight ?? sourceImage.height / side;
+      if (!target || target.width !== width || target.height !== height) {
+        clear();
+        target = device.createTexture({
+          label: "Stokes history with coverage",
+          size: [width, height, 3],
+          format: "rgba32float",
+          usage:
+            GPUTextureUsage.TEXTURE_BINDING |
+            GPUTextureUsage.STORAGE_BINDING |
+            GPUTextureUsage.COPY_SRC,
+        });
+      }
+      const x = tile?.x ?? 0,
+        y = tile?.y ?? 0;
+      const w = tile?.width ?? width,
+        h = tile?.height ?? height;
+      parameters.set([x, y, first, side, x - (tile?.originX ?? 0), y - (tile?.originY ?? 0), w, h]);
+      device.queue.writeBuffer(uniform, 0, parameters);
+      if (first > 0) {
+        // Snapshot only the core. Size the allocation from the common trace extent
+        // so the smaller last row and column reuse it without reallocating.
+        const columns = sourceImage.width / side;
+        const rows = sourceImage.height / side;
+        if (!prior || prior.width !== columns || prior.height !== rows) {
+          prior?.destroy();
+          prior = device.createTexture({
+            label: "Previous Stokes tile",
+            size: [columns, rows, 3],
+            format: "rgba32float",
+            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+          });
           bindings = undefined;
         }
-        parameters[0] = index;
-        device.queue.writeBuffer(uniform, 0, parameters);
-        if (!bindings || boundSource !== radiance) {
-          bindings = device.createBindGroup({
-            layout: pipeline.getBindGroupLayout(0),
-            entries: [
-              { binding: 0, resource: radiance.createView() },
-              { binding: 1, resource: target.history.createView() },
-              { binding: 2, resource: target.output.createView() },
-              { binding: 3, resource: { buffer: uniform } },
-            ],
-          });
-          boundSource = radiance;
-        }
-        const pass = encoder.beginComputePass();
-        pass.setPipeline(pipeline);
-        pass.setBindGroup(0, bindings);
-        pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8));
-        pass.end();
-        samples = index + 1;
-        return target.output;
-      },
-      /** Submit a readback after the caller has submitted all encoded history writes. */
-      coverage() {
-        if (!target) {
-          throw new Error("No photographic history is available.");
-        }
-        return readCoverage(target.history, samples);
-      },
-      /** Release history and its uniforms; the caller retains the device. */
-      dispose() {
-        lifetime.dispose();
-      },
-    };
+        encoder.copyTextureToTexture({ texture: target, origin: [x, y] }, { texture: prior }, [
+          w,
+          h,
+          3,
+        ]);
+      }
+      if (!bindings || bound !== sourceImage) {
+        bindings = device.createBindGroup({
+          layout: pipeline.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: sourceImage.createView() },
+            { binding: 1, resource: target.createView() },
+            { binding: 2, resource: { buffer: uniform } },
+            // The first update needs no previous samples.
+            { binding: 3, resource: (prior ?? sourceImage).createView() },
+          ],
+        });
+        bound = sourceImage;
+      }
+      const pass = encoder.beginComputePass({ label: "Stokes accumulation" });
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, bindings);
+      pass.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
+      pass.end();
+      samples = first + side * side;
+      return target;
+    },
+    /** Submit after all cores of a sample. Keep the history alive until readback settles. */
+    coverage() {
+      if (!target) {
+        throw new Error("No photographic history is available.");
+      }
+      return readCoverage(target, samples);
+    },
+    clear,
+    dispose() {
+      clear();
+      uniform.destroy();
+    },
   };
 }

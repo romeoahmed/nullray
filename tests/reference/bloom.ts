@@ -1,4 +1,4 @@
-type Image = { readonly width: number; readonly height: number; readonly data: Float16Array };
+type Image = { readonly width: number; readonly height: number; readonly data: Float32Array };
 const sample = (image: Image, u: number, v: number, channel: number) => {
   const x = u * image.width - 0.5;
   const y = v * image.height - 0.5;
@@ -21,7 +21,7 @@ const sample = (image: Image, u: number, v: number, channel: number) => {
 /** Direct binary64 tent convolution and linear interpolation, rounded at each HDR target. */
 export function referenceBloom(width: number, height: number, data: Float16Array) {
   const filter = (source: Image, w: number, h: number, detail?: Image, detailWeight = 0): Image => {
-    const output = new Float16Array(w * h * 4);
+    const output = new Float32Array(w * h * 4);
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
         const u = (x + 0.5) / w;
@@ -46,7 +46,11 @@ export function referenceBloom(width: number, height: number, data: Float16Array
   };
   const levels: Image[] = [];
   const span = Math.max(1, Math.log2(height * 0.08));
-  let result = { width, height, data };
+  const linear = Float32Array.from(
+    data,
+    (value, index) => value * 2 ** Math.max(0, (data[index | 3] ?? NaN) - 1),
+  );
+  let result: Image = { width, height, data: linear };
   for (let level = 0; level < Math.ceil(span); level++) {
     result = filter(
       result,

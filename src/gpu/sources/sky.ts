@@ -11,8 +11,10 @@ import type { StructureField } from "./structure.ts";
  *
  * @returns Caller-owned f32 tree storage. Fetch, decoding, or source validation failures reject.
  */
-export async function createCelestialData(): Promise<Float32Array<ArrayBuffer>> {
-  const response = await fetch(faintStarsURL);
+export async function createCelestialData(
+  signal: AbortSignal | null = null,
+): Promise<Float32Array<ArrayBuffer>> {
+  const response = await fetch(faintStarsURL, { signal });
   if (!response.ok) {
     throw new Error(`Could not load the stellar catalogue: ${response.status}.`);
   }
@@ -23,10 +25,10 @@ export async function createCelestialData(): Promise<Float32Array<ArrayBuffer>> 
 /**
  * Generate a spectral cube and solid-angle-weighted mip chain on the GPU.
  *
- * @param field - Borrowed lattice bindings kept alive through generation completion.
+ * @param field - Borrowed lattice bindings kept alive through submission.
  * @param size - Power-of-two face size from 1 through 1024 texels.
- * @returns A caller-owned f16 texture after GPU completion; f32 work storage is released.
- * GPU failures reject, with the output destroyed on generation failure.
+ * @returns A caller-owned f16 texture ready for later work on this queue.
+ * Encoding failures release both textures. The device owner observes asynchronous GPU errors.
  */
 export async function createSkyTexture(
   device: GPUDevice,
@@ -110,7 +112,7 @@ export async function createSkyTexture(
       pass.end();
     }
     device.queue.submit([encoder.finish()]);
-    await device.queue.onSubmittedWorkDone();
+    // Submitted commands retain the scratch texture until execution completes.
     return output;
   } catch (error) {
     output.destroy();

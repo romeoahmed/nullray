@@ -6,6 +6,9 @@
     outline: 2px solid var(--accent);
     outline-offset: 3px;
   }
+  option:focus-visible {
+    outline-offset: -2px;
+  }
   canvas:focus-visible {
     outline-offset: -5px;
   }
@@ -17,102 +20,345 @@
     clip-path: inset(50%);
     white-space: nowrap;
   }
-  @media (width < 600px) {
+  @media (width < 72rem) {
+    .telemetry:not(:has(#retry:not([hidden]))) {
+      inset-block-end: calc(var(--bottom) + 4.125rem);
+    }
+    .photo-card {
+      inset-block-end: calc(var(--bottom) + 6.5rem);
+    }
+  }
+  @media (width < 42rem) {
     :root {
       --edge: max(12px, env(safe-area-inset-left), env(safe-area-inset-right));
+      --top: max(10px, env(safe-area-inset-top));
+      --bottom: max(10px, env(safe-area-inset-bottom));
+      --panel-space: 1rem;
     }
     .masthead {
-      inset-block-start: max(12px, env(safe-area-inset-top));
-      gap: 8px;
+      gap: 3px;
     }
     .wordmark {
-      padding-inline: 8px;
-      gap: 8px;
-      & h1 {
-        font-size: 12px;
-        letter-spacing: 0.2em;
-      }
-      & p {
+      padding-inline: 0.25rem;
+      gap: 10px;
+      font-size: 0.8125rem;
+      letter-spacing: 0.2em;
+    }
+    .orbit-mark {
+      inline-size: 19px;
+      block-size: 19px;
+    }
+    .header-actions {
+      gap: 0;
+      & .button-text {
         display: none;
       }
     }
-    .orbit-mark {
-      display: none;
+    #toggle-controls {
+      padding-inline: 0;
     }
     .observation {
-      inset-block-start: 78px;
-      padding: 8px 12px;
+      inset-block-start: calc(var(--top) + 3.5rem);
+      inline-size: calc(100% - 2 * var(--edge));
+      max-inline-size: none;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 2px 8px;
+      align-items: center;
       & #observation-name {
-        font-size: 14px;
+        font-size: 1rem;
+      }
+      & #diagnostic {
+        grid-area: 1 / 2;
+        margin: 0;
+        font-size: 0.8125rem;
+        max-inline-size: 8.5rem;
       }
     }
-    .header-actions {
-      gap: 4px;
-      & button {
-        padding-inline: 10px;
-        font-size: 12px;
+    .observation:has(.legend:not([hidden])) {
+      & #observation-name {
+        display: none;
       }
+      & #diagnostic {
+        max-inline-size: 65vw;
+      }
+      & .observation-heading {
+        padding-inline: 0.375rem;
+      }
+    }
+    .legend {
+      grid-column: 1 / -1;
+      justify-self: end;
+      max-inline-size: 17rem;
+      font-size: 0.75rem;
     }
     .toolbar {
-      inline-size: min(390px, 100%);
-      & button {
-        min-inline-size: 44px;
-        padding-inline: 6px;
+      inline-size: min(26rem, 100%);
+      gap: 0;
+      padding: 4px;
+      & button,
+      & #toggle-motion {
         flex: 1 1 auto;
-        font-size: 12px;
+        flex-direction: column;
+        min-inline-size: 44px;
+        padding: 7px 3px;
+        gap: 5px;
+        font-size: 0.75rem;
       }
     }
-    .navigation-hint {
-      max-inline-size: 340px;
-      font-size: 10px;
+    #status,
+    #render-detail {
+      font-size: 0.75rem;
     }
-    .bottom-ui {
-      inset-block-end: max(58px, calc(env(safe-area-inset-bottom) + 42px));
+    .panel {
+      position-anchor: auto;
+      position-area: none;
+      inset-inline: var(--edge);
+      inset-block: auto var(--bottom);
+      inline-size: auto;
+      margin: 0;
+      max-block-size: min(62dvh, 36rem);
     }
-    .telemetry {
-      font-size: 10px;
+    .panel-heading {
+      padding-block: 0.375rem;
     }
+    .settings {
+      max-block-size: 52dvh;
+    }
+    .comparison {
+      max-block-size: 44dvh;
+    }
+    #feedback-home {
+      inset-block: auto calc(var(--bottom) + 7.5rem);
+      inline-size: calc(100% - 2 * var(--edge));
+    }
+    #app:has(.photo-card:not([hidden])) .telemetry {
+      visibility: hidden;
+    }
+    .photo-card {
+      inset-block-end: calc(var(--bottom) + 4.625rem);
+      inset-inline: var(--edge);
+      inline-size: min(26rem, 100% - 2 * var(--edge));
+      margin-inline: auto;
+      gap: 0.25rem;
+      padding: 0 0.625rem 0.625rem;
+    }
+    .photo-card:has(#export-record:enabled) progress {
+      display: none;
+    }
+    .field > select {
+      max-inline-size: min(13.5rem, 54vw);
+    }
+    .panel:has([data-adjusting]) {
+      background: transparent;
+      border-color: transparent;
+      box-shadow: none;
+      backdrop-filter: none;
+      scrollbar-color: transparent transparent;
+      visibility: hidden;
+      & [data-adjusting],
+      & .feedback:not(:empty) {
+        background: var(--surface);
+        box-shadow: 0 0 0 0.625rem var(--surface);
+        border-radius: 6px;
+        visibility: visible;
+      }
+    }
+  }
+  @media (width < 23rem) {
+    .orbit-mark,
     #render-detail {
       display: none;
     }
-    .panel {
-      --panel-space: 18px;
-      inset-inline: var(--edge);
-      inline-size: auto;
-      margin-inline: 0;
-      max-block-size: calc(100dvh - 230px);
-    }
-    .settings,
-    .about {
-      inset-block-start: max(66px, calc(env(safe-area-inset-top) + 54px));
-    }
-    .library {
-      inset-block-end: max(140px, calc(env(safe-area-inset-bottom) + 125px));
-    }
-    .panel > .panel-heading {
-      padding-block: 14px;
-    }
-    .photo-card {
-      padding: 12px;
+    .toolbar button {
+      font-size: 0.75rem;
+      padding-inline: 1px;
     }
   }
-  @media (height < 500px) and (width >= 600px) {
-    .panel {
-      max-block-size: calc(100dvh - 100px);
-      inset-block: 76px auto;
+  @media (height < 31rem) {
+    :root {
+      --top: max(8px, env(safe-area-inset-top));
+      --bottom: max(8px, env(safe-area-inset-bottom));
     }
-    .observation,
-    .navigation-hint {
+    .observation-heading {
       display: none;
     }
+    .observation {
+      inset-block-start: calc(var(--top) + 2.75rem);
+    }
+    .panel {
+      max-block-size: calc(100dvh - var(--top) - var(--bottom));
+      inset-block: var(--top) auto;
+      position-area: none;
+      inset-inline: auto var(--edge);
+      margin-block-start: 0;
+      inline-size: min(22rem, 100% - 2 * var(--edge));
+    }
+    .inspector .panel-heading {
+      padding-block: 0.1875rem;
+    }
+    #app:not(:has(#retry:not([hidden]))) .telemetry {
+      display: none;
+    }
+    .photo-card {
+      inset-block-end: calc(var(--bottom) + 4.5rem);
+      max-block-size: calc(100dvh - 8.5rem);
+      overflow: auto;
+    }
+  }
+  /* In short, wide windows keep the lower lensed arc clear. */
+  @media (20rem <= height < 31rem) and (width >= 35rem) and (aspect-ratio >= 5/3) {
     .bottom-ui {
-      inset-block-end: 52px;
+      justify-items: start;
+    }
+    .toolbar {
+      flex-direction: column;
+      inline-size: 5.5rem;
+      padding: 4px;
+      gap: 0;
+      & button,
+      & #toggle-motion {
+        flex-direction: column;
+        inline-size: 100%;
+        min-inline-size: 44px;
+        block-size: clamp(44px, (100dvh - var(--top) - var(--bottom) - 4rem) / 5, 3.5rem);
+        padding: 0.125rem;
+        gap: 3px;
+        font-size: 0.75rem;
+      }
+    }
+    .observation {
+      inset-inline: auto var(--edge);
+      inset-block-start: calc(var(--top) + 3.25rem);
+      grid-template-columns: auto;
+      inline-size: auto;
+      max-inline-size: min(17rem, 45dvw);
+      justify-items: end;
+      & #diagnostic {
+        grid-area: auto;
+        margin: 0;
+      }
+    }
+    .photo-card {
+      inset-inline: auto var(--edge);
+      inset-block-end: var(--bottom);
+      inline-size: min(21rem, 50dvw - var(--edge) - 0.5rem);
+      max-block-size: calc(100dvh - var(--top) - var(--bottom) - 6.5rem);
+    }
+  }
+  @media (width < 42rem), (height < 31rem) {
+    .readings {
+      gap: 0.25rem 0.5rem;
+      margin-block: 0.5rem;
+    }
+    #ray-status {
+      margin-block: 0.5rem;
+    }
+    #ray-map > summary {
+      padding-block: 0.5rem;
+      min-block-size: 44px;
+    }
+    .inspector .panel-body {
+      padding-block-end: 0.5rem;
+    }
+    #pick-hint {
+      margin-block-start: 0.25rem;
+    }
+  }
+  @media (pointer: coarse) and (hover: none) {
+    canvas:not(:focus-visible) ~ .inspector #pick-hint span {
+      display: none;
+    }
+  }
+  .inspector[data-opposite] {
+    inset-inline: var(--edge) auto;
+  }
+  @media (width < 48rem) and (orientation: portrait), (width < 35rem) {
+    .inspector,
+    .inspector[data-opposite] {
+      --tray-height: 45dvh;
+      &:has(#ray-map[open]) {
+        --tray-height: max(45dvh, min(80dvh, 16rem));
+      }
+      inset-inline: var(--edge);
+      inset-block: auto var(--bottom);
+      inline-size: auto;
+      max-block-size: var(--tray-height);
+    }
+    /* Keep the whole plot visible below the heading and scroll padding. */
+    .topology-map svg {
+      max-block-size: calc(var(--tray-height) - 4.75rem);
+    }
+    .inspector[data-opposite] {
+      inset-block: var(--top) auto;
+    }
+    #move-inspector svg {
+      rotate: 90deg;
+    }
+  }
+  @media (35rem <= width < 48rem) and (orientation: landscape) {
+    .inspector {
+      inset-inline: auto var(--edge);
+      inline-size: 46dvw;
+    }
+  }
+  /* Keep both variants reachable with the optical boundary fully visible. */
+  #app:has(#comparison[open] #comparison-parameters[hidden]) {
+    & .masthead,
+    & .observation,
+    & .telemetry {
+      visibility: hidden;
+    }
+    & .comparison {
+      display: flex;
+      gap: 0.375rem;
+      align-items: center;
+      inset-block: auto var(--bottom);
+      inset-inline: var(--edge);
+      inline-size: min(27rem, 100% - 2 * var(--edge));
+      margin: auto;
+      padding: 0.375rem;
+      backdrop-filter: none;
+
+      & .panel-heading,
+      & .panel-body,
+      & .dialog-actions {
+        display: contents;
+      }
+      & h2 {
+        display: none;
+      }
+      & .icon-button,
+      & .segments {
+        margin: 0;
+      }
+      & .segments {
+        flex: 1;
+      }
+      & #compare-status {
+        position: fixed;
+        inset-block-start: var(--top);
+        inset-inline-start: var(--edge);
+        padding: 0.5rem 0.75rem;
+        background: var(--surface);
+        border-radius: 9px;
+        color: var(--accent);
+        font: 0.75rem var(--mono);
+      }
+      @media (width < 30rem) {
+        & .segments span {
+          display: none;
+        }
+        & .primary {
+          padding-inline: 0.5rem;
+        }
+      }
     }
   }
   @media (prefers-reduced-motion: reduce) {
     *,
     *::before,
-    *::after {
+    *::after,
+    select::picker-icon {
       transition: none !important;
     }
   }
@@ -124,15 +370,27 @@
     .wordmark,
     .observation,
     .header-actions button,
-    .navigation-hint,
+    .legend,
     .telemetry p:not(:empty) {
       background: Canvas;
       color: CanvasText;
       border: 1px solid CanvasText;
       backdrop-filter: none;
     }
+    .topology-map svg {
+      background-color: var(--surface);
+      forced-color-adjust: none;
+    }
+    #ray-marker,
+    #critical-curve,
+    .swatches::before {
+      forced-color-adjust: none;
+    }
     :focus-visible {
       outline-color: Highlight;
+    }
+    .comparison::backdrop {
+      background: transparent;
     }
   }
   @media (prefers-reduced-transparency: reduce) {
@@ -141,7 +399,7 @@
     }
     .wordmark,
     .observation,
-    .navigation-hint,
+    .legend,
     .telemetry p:not(:empty) {
       background: var(--surface);
     }

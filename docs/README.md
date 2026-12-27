@@ -1,12 +1,29 @@
-# Documentation
+# Nullray documentation
 
-Start with the [project overview and setup](../README.md) or [controls and visual priorities](design/experience.md). [Coverage](validation/coverage.md) distinguishes implemented behavior from unverified domains.
+## Observe
 
-| Area        | Contents                                                                                                                                                                              |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Physics     | [Spacetime and conventions](physics/spacetime.md), [observers](physics/observers.md), [emission](physics/emission.md), [transport](physics/transport.md), [plasma](physics/plasma.md) |
-| Numerics    | [Geodesics and events](numerics/geodesics.md), [image formation and approximation](numerics/image-formation.md)                                                                       |
-| Engineering | [Architecture](engineering/architecture.md), [development](engineering/development.md), [WGSL](engineering/shaders.md)                                                                |
-| Validation  | [Capabilities and open coverage](validation/coverage.md), [tests and measurements](validation/methods.md)                                                                             |
+- [Run Nullray](../README.md#get-started) and [follow a ray](first-observation.md). Compare a bright arc with the center of the image, then export a photograph.
+- [Controls and diagnostics](design/experience.md) explain navigation, false colors and the difference between camera motion and observer motion.
+- [Coverage](validation/coverage.md) maps each claim to executable evidence and lists the limits.
 
-Keep formulas in physics/numerics, operational contracts in engineering, and implementation status in coverage. [AGENTS.md](../AGENTS.md) gives coding-agent instructions; [NOTICE](../NOTICE.md) owns third-party attribution and data provenance.
+[Compare two geometries](design/experience.md#edit-and-compare) with a [vacuum critical curve](physics/spacetime.md#vacuum-critical-curve), or [open a recorded photograph](first-observation.md#keep-the-observation).
+
+## Understand the image
+
+| Question                                             | Read                                               |
+| ---------------------------------------------------- | -------------------------------------------------- |
+| What do the units, horizons and block labels mean?   | [Spacetime](physics/spacetime.md)                  |
+| Which ray reaches a pixel?                           | [Observers and cameras](physics/observers.md)      |
+| Where does the light originate?                      | [Disk, jets and sky](physics/emission.md)          |
+| How do frequency, intensity and polarization change? | [Radiative transfer](physics/transport.md)         |
+| What changes in a refracting medium?                 | [Single-frequency plasma](physics/plasma.md)       |
+| How does a ray cross a horizon or find a source?     | [Integration and events](numerics/geodesics.md)    |
+| How are diffuse light, stars and folds filtered?     | [Filtering a lensed sky](numerics/sky.md)          |
+| How can one star form several images or a ring?      | [Schwarzschild lens map](numerics/stellar-lens.md) |
+| Why can a photograph have missing light?             | [Image formation](numerics/image-formation.md)     |
+
+## Work on the renderer
+
+[Development](engineering/development.md) covers setup and conventions. [Architecture](engineering/architecture.md) follows a scene from the browser to the worker. [Shader contracts](engineering/shaders.md) cover GPU arithmetic and memory layout. Choose [checks and measurements](validation/methods.md) for the change.
+
+Keep equations with the model, implementation status in coverage and data provenance in [NOTICE](../NOTICE.md). Coding agents start with [AGENTS.md](../AGENTS.md).

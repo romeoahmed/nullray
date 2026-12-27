@@ -3,6 +3,7 @@ dist/
 coverage/
 test-results/
 playwright-report/
+*.tsbuildinfo
 *.log
 *.local
 .DS_Store

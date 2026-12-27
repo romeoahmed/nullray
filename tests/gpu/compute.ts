@@ -1,4 +1,4 @@
-import { compileShader, requestDevice } from "../../src/gpu/device.ts";
+import { compileShader, requestDevice, submitAndReadBuffer } from "../../src/gpu/device.ts";
 import { checkDevice } from "../support/gpu.ts";
 export { test, readPixels } from "../support/gpu.ts";
 
@@ -48,7 +48,6 @@ export async function computeReadback(
     GPUBufferUsage.STORAGE | GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   );
   const output = buffer(size, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);
-  const staging = buffer(size, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST);
   device.queue.writeBuffer(input, 0, inputData);
   const extraBindings = extraInputs.map((data, index) => {
     const storage = buffer(data.byteLength, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
@@ -70,11 +69,9 @@ export async function computeReadback(
   pass.setBindGroup(0, bindings);
   pass.dispatchWorkgroups(workgroups);
   pass.end();
-  encoder.copyBufferToBuffer(output, 0, staging, 0, size);
-  device.queue.submit([encoder.finish()]);
-  await staging.mapAsync(GPUMapMode.READ);
-  const result = new Float32Array(staging.getMappedRange()).slice();
-  staging.unmap();
+  const result = await submitAndReadBuffer(device, encoder, output, (bytes) =>
+    new Float32Array(bytes).slice(),
+  );
   await check();
   return result;
 }

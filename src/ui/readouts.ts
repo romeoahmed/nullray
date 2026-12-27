@@ -1,23 +1,87 @@
-import { horizons, stationaryLimits } from "../physics/geometry.ts";
-import type { Horizons } from "../physics/geometry.ts";
+import { stationaryLimits } from "../physics/geometry.ts";
+import type { Horizons, Spacetime } from "../physics/geometry.ts";
+import type { CompletedFrame } from "../runtime/protocol.ts";
+import { isPolarimetric } from "../scene/presentation.ts";
+import type { Scene } from "../scene/scene.ts";
+import type { Motion } from "../scene/session.ts";
 import type { SavedView } from "../scene/view.ts";
 import { element } from "./elements.ts";
-import { drawTopology } from "./topology.ts";
+import { decimal } from "./quantity.ts";
+
+export function geometryLabel({ spin, charge }: Spacetime) {
+  const metric =
+    charge === 0
+      ? spin === 0
+        ? "Schwarzschild"
+        : "Kerr"
+      : spin === 0
+        ? "Reissner–Nordström"
+        : "Kerr–Newman";
+  return `${metric} · a ${decimal(spin)} · q ${decimal(charge)}`;
+}
+
+/** Report only the current revision. A previous image can remain on screen during an edit. */
+export function observationLabel(
+  phase: "starting" | "ready" | "failed",
+  motion: Motion,
+  frame: CompletedFrame | undefined,
+) {
+  if (phase === "failed") {
+    return "Stopped";
+  }
+  if (!frame) {
+    return phase === "starting" ? "Starting" : "Updating…";
+  }
+  const { samples, targetSamples } = frame;
+  switch (motion) {
+    case "playing":
+      return frame.animated ? "Live" : "Static sources";
+    case "refining":
+      return frame.coverage ? "Photo ready" : "Photographing";
+    case "paused":
+      if (samples < targetSamples) {
+        return `Settling · ${samples} / ${targetSamples}`;
+      }
+      return samples === 1 ? "Paused" : "Paused · settled";
+  }
+}
 
 const diagnosticDescriptions = {
-  frequency: "Red: blueshift · Blue: redshift · Green: unchanged frequency",
-  order: "Hue cycles with the number of equatorial crossings along the backward ray.",
-  polarization:
-    "Linear polarization fraction: black 0%, white 100% before exposure. Stokes intensities are averaged before measurement.",
-  angle:
-    "Detector orientation: red 0°, green 60°, blue 120°. Brightness follows linear polarization degree.",
-  domain:
-    "Hue identifies the exterior universe; bright colors show disk hits, dim colors the sky. Purple: negative-radius sky · Dark gray: singularity · Blue-gray: source-free characteristic.",
-  image:
-    "Inspect views mark unresolved samples in pink. Photographs report missing samples separately.",
+  shadow:
+    "White reaches the sky. Black reaches the horizon. The cyan curve predicts the capture boundary.",
+  vacuum: "Sky only. No disk, jet or plasma.",
+  frequency: "Red below 1×, blue above 1×. Gray has no measured frequency.",
+  order: "Gray marks source exclusion without a final count.",
+  polarization: "Degree of linear polarization after averaging Stokes intensities.",
+  angle: "From screen up toward the right, modulo 180°. Brightness tracks polarized fraction.",
+  domain: "Brighter sky colors mark disk surfaces.",
+  image: "",
 } satisfies Record<SavedView["diagnostic"], string>;
 
-function observationName({ scene }: SavedView): string {
+const scales = {
+  frequency: ["¼×", "1×", "4×"],
+  order: ["0", "1", "2", "3", "4", "5+"],
+  angle: ["0°", "60°", "120°", "180°"],
+  polarization: ["0%", "50%", "100%"],
+};
+
+// The angle palette in polarimeter.wgsl follows twice the position angle.
+// Over a phase interval h each linear channel has interpolation error ≤ h²/16.
+// At 144 intervals this costs < 0.4 of an 8-bit code even on the sRGB toe.
+const angleColors = Array.from({ length: 145 }, (_, i) => {
+  const phase = (i * Math.PI) / 72;
+  const channel = (offset: number) => (0.5 + 0.5 * Math.cos(phase + offset)).toFixed(6);
+  const thirdTurn = (2 * Math.PI) / 3;
+  return `color(srgb-linear ${channel(0)} ${channel(-thirdTurn)} ${channel(thirdTurn)})`;
+}).join(", ");
+
+function observationName({ scene, diagnostic }: SavedView): string {
+  if (diagnostic === "shadow") {
+    return "Capture boundary";
+  }
+  if (diagnostic === "vacuum") {
+    return "Vacuum reference";
+  }
   switch (scene.prepared.block.kind) {
     case "black-hole":
     case "interior":
@@ -32,37 +96,51 @@ function observationName({ scene }: SavedView): string {
         ? "Refractive field"
         : scene.jet
           ? "Disk & polar outflow"
-          : "Thermal disk";
+          : scene.disk.accretionRate !== null
+            ? "Steady thin disk"
+            : "Thermal disk";
   }
 }
 
 function describeHorizons(structure: Horizons): string {
   switch (structure.kind) {
     case "pair":
-      return `Horizons r− ${structure.inner.toFixed(3)}, r+ ${structure.outer.toFixed(3)}`;
+      return `Horizons r− = ${decimal(structure.inner, 8)} M, r+ = ${decimal(structure.outer, 8)} M`;
     case "extremal":
-      return "Extremal horizon r = 1";
+      return "Extremal horizon r = 1 M";
     case "single":
-      return "Horizon r = 2";
+      return "Horizon r = 2 M";
     case "none":
       return "Naked singularity · no horizons";
   }
+}
+
+/** Describe the disk boundary without assigning matter to a horizon generator. */
+export function diskLimitText({ prepared, space }: Scene): string {
+  if (prepared.isco !== null) {
+    return `ISCO edge at ${decimal(prepared.isco)} M.`;
+  }
+  return space.roots.kind === "extremal"
+    ? "The ISCO limit is on the horizon. Fix the inner edge outside 1 M."
+    : "Use a fixed inner edge in horizonless geometry.";
 }
 
 /**
  * Bind view descriptions independently of per-frame progress telemetry.
  *
  * @returns A synchronizer that compares view identity/HDR state and updates the
- * borrowed DOM. Scene changes clear the previous selected-ray diagram.
+ * borrowed DOM. Per-frame progress does not rebuild diagnostic legends.
  */
 export function bindReadouts(root: HTMLElement): (view: SavedView, hdr: boolean) => void {
   const text = (id: string) => element(root, `#${id}`, HTMLElement);
   const displayStatus = text("display-status");
   const navigationHint = text("navigation-hint");
   const diagnosticStatus = text("diagnostic-status");
-  const rayStatus = text("ray-status");
-  const topologyMap = element(root, "#topology-map", SVGSVGElement);
-  let mappedScene: SavedView["scene"] | undefined;
+  const legend = element(root, "#legend", HTMLDetailsElement);
+  // Set only the initial state. Preserve the reader's choice across views.
+  legend.open = matchMedia("(width >= 64rem) and (height >= 40rem)").matches;
+  const scale = text("legend-scale");
+  const hint = text("spacetime-hint");
   let previous: SavedView | undefined;
   let previousHDR: boolean | undefined;
   return (view, hdr) => {
@@ -78,23 +156,37 @@ export function bindReadouts(root: HTMLElement): (view: SavedView, hdr: boolean)
         : "Drag to orbit · Scroll or pinch to approach · Arrow keys to turn";
     const { space, prepared } = view.scene;
     text("observation-name").textContent = observationName(view);
-    if (mappedScene !== view.scene) {
-      drawTopology(topologyMap, view.scene);
-      rayStatus.textContent = "Trace the center or pick an image ray to inspect its source domain.";
-      mappedScene = view.scene;
+    const { inclination } = prepared.geometry.point;
+    const limits = stationaryLimits(space, inclination);
+    const stationary = limits && [...new Set(limits.filter((r) => r !== 0))];
+    const horizonText = describeHorizons(space.roots);
+    const observer = `Observer θ = ${decimal((inclination * 180) / Math.PI, 6)}°`;
+    const surfaces = !stationary
+      ? "No stationary limit at this angle."
+      : space.spin === 0
+        ? "Stationary limits coincide with horizons."
+        : `Stationary ${stationary.length === 1 ? "limit" : "limits"} at ${stationary.map((r) => decimal(r, 9)).join(", ")} M.`;
+    text("topology-status").textContent = `${horizonText}. ${observer}. ${surfaces}`;
+    hint.textContent = `${horizonText}. ${diskLimitText(view.scene)}`;
+    const viewName = view.diagnostic;
+    if (viewName === legend.dataset.view) {
+      return;
     }
-    const structure = horizons(space);
-    const limits = stationaryLimits(space, prepared.geometry.point.inclination);
-    const horizonText = describeHorizons(structure);
-    const block = prepared.block;
-    const blockText =
-      block.kind === "naked"
-        ? "horizonless block"
-        : block.kind === "disconnected"
-          ? "disconnected negative-radius component"
-          : `${block.kind} · universe ${block.universe}${"side" in block ? ` · side ${block.side}` : ""}`;
-    text("topology-status").textContent =
-      `${horizonText}. ${limits ? `Stationary limits at this latitude: ${limits[0].toFixed(3)}, ${limits[1].toFixed(3)}. ` : "No stationary limit at this latitude. "}Observer r = ${prepared.geometry.point.radius.toFixed(3)} · ${blockText}. These surfaces do not emit light.`;
-    diagnosticStatus.textContent = diagnosticDescriptions[view.diagnostic];
+    scale.style.setProperty("--scale-colors", viewName === "angle" ? angleColors : "");
+    legend.hidden = viewName === "image";
+    legend.dataset.view = viewName;
+    diagnosticStatus.textContent = diagnosticDescriptions[viewName];
+    const ticks =
+      viewName === "frequency" || isPolarimetric(viewName) || viewName === "order"
+        ? scales[viewName]
+        : [];
+    scale.hidden = ticks.length === 0;
+    scale.replaceChildren(
+      ...ticks.map((label) => {
+        const node = document.createElement("span");
+        node.textContent = label;
+        return node;
+      }),
+    );
   };
 }

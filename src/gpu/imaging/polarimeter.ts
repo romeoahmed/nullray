@@ -1,5 +1,4 @@
 import { compileShader } from "../device.ts";
-import type { OpticalImage } from "../optics/engine.ts";
 import source from "../wgsl/passes/polarimeter.wgsl?raw";
 
 /**
@@ -22,7 +21,7 @@ export async function createPolarimeter(device: GPUDevice) {
   );
   let target: GPUTexture | undefined;
   const parameters = new Float32Array(4);
-  let bound: Pick<OpticalImage, "radiance" | "q" | "u"> | undefined;
+  let bound: GPUTexture | undefined;
   let bindings: GPUBindGroup | undefined;
   owned.defer(() => target?.destroy());
   const lifetime = owned.move();
@@ -30,26 +29,30 @@ export async function createPolarimeter(device: GPUDevice) {
     /**
      * Encode an analyzer or polarization diagnostic in the common detector basis.
      *
-     * @param image - Borrowed, equally sized I/Q/U textures from the same sample sequence.
+     * @param image - Borrowed layers I/Q/U from the same sample sequence.
      * @param analyzer - Validated angle in radians, or null to bypass linear analysis.
-     * @returns Borrowed input I when bypassed, otherwise the pass-owned output overwritten on
-     * later encodes and destroyed on resize/disposal. This method does not submit.
+     * @returns The borrowed input when bypassed, with I in layer zero. Otherwise returns a borrowed
+     * linear f32 target valid until the next encode or disposal. This method does not submit.
      */
     encode(
       encoder: GPUCommandEncoder,
-      image: Pick<OpticalImage, "radiance" | "q" | "u">,
+      image: GPUTexture,
       analyzer: number | null,
       diagnostic: "image" | "polarization" | "angle",
     ): GPUTexture {
-      if (analyzer === null && diagnostic === "image") {
-        return image.radiance;
+      if (diagnostic === "image" && analyzer === null) {
+        target?.destroy();
+        target = undefined;
+        bound = undefined;
+        bindings = undefined;
+        return image;
       }
-      const { width, height } = image.radiance;
+      const { width, height } = image;
       if (!target || target.width !== width || target.height !== height) {
         const next = device.createTexture({
           label: "polarimeter",
           size: [width, height],
-          format: "rgba16float",
+          format: "rgba32float",
           usage:
             GPUTextureUsage.STORAGE_BINDING |
             GPUTextureUsage.TEXTURE_BINDING |
@@ -63,23 +66,15 @@ export async function createPolarimeter(device: GPUDevice) {
         Math.cos(angle),
         Math.sin(angle),
         diagnostic === "polarization" ? 2 : diagnostic === "angle" ? 3 : 1,
-        0,
       ]);
       device.queue.writeBuffer(uniform, 0, parameters);
-      if (
-        !bindings ||
-        bound?.radiance !== image.radiance ||
-        bound.q !== image.q ||
-        bound.u !== image.u
-      ) {
+      if (!bindings || bound !== image) {
         bindings = device.createBindGroup({
           layout: pipeline.getBindGroupLayout(0),
           entries: [
-            { binding: 0, resource: image.radiance.createView() },
-            { binding: 1, resource: image.q.createView() },
-            { binding: 2, resource: image.u.createView() },
-            { binding: 3, resource: target.createView() },
-            { binding: 4, resource: { buffer: uniform } },
+            { binding: 0, resource: image.createView() },
+            { binding: 1, resource: target.createView() },
+            { binding: 2, resource: { buffer: uniform } },
           ],
         });
         bound = image;

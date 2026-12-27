@@ -1,74 +1,68 @@
-# Validation and measurement protocol
+# Validation and measurement
 
-Checks establish bounded contracts. [Coverage](coverage.md) maps them to production behavior and unverified domains.
+Choose evidence for the quantity that changed. [Coverage](coverage.md) links predictions to executable checks and explains their limits. Run [commands](../engineering/development.md#commands) from the repository root.
 
 ## Checks by change type
 
-| Change                         | Required evidence                                                                              |
-| ------------------------------ | ---------------------------------------------------------------------------------------------- |
-| Scene/domain validation        | Relevant CPU behavior and properties; static checks                                            |
-| Optical or numerical equations | Independent reference or analytic limit, invariants, explicit tested domain                    |
-| WGSL or GPU ABI                | Actual browser GPU compilation and execution on the shared quantized inputs                    |
-| Worker, canvas, interaction    | Browser behavior, revisions, retry/disposal and focus/lifetime checks                          |
-| CSS or style tooling           | Stylelint and formatting; production build; browser layouts and visual inspection              |
-| Image formation or display     | Quantitative output/missing-weight checks and visual inspection                                |
-| Documentation only             | Formatting, relative links and anchors, formula consistency, commands and honest status labels |
+| Change                     | What to verify                                                                                                          |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Scene, view or session     | Run `pnpm check` and `pnpm test:cpu`. Include coupled edits and replay through the relevant external boundary.          |
+| Physics or numerics        | Compare an analytic limit or independent reference over a stated domain. Check invariants as well as observables.       |
+| WGSL or GPU layout         | Run `pnpm test:gpu`. Compile, submit and read back the affected path on a real adapter with shared quantized inputs.    |
+| Worker, canvas or controls | Run `pnpm test:ui`. Check stale revisions, resource lifetime, retry and focus where relevant.                           |
+| CSS or layout              | Run `pnpm build`, `pnpm fmt:check` and browser checks. Inspect desktop, touch and keyboard layouts.                     |
+| Image formation or export  | Measure linear image error and missing weight. Run `pnpm test:visual` and inspect the downloaded files.                 |
+| Documentation only         | Run `pnpm exec oxfmt --check README.md docs AGENTS.md NOTICE.md`. Check links, anchors, equations, commands and status. |
 
-Use [development commands](../engineering/development.md#commands). Required GPU checks need native execution; report missing prerequisites and skipped checks.
-
-## Small, complementary test layers
-
-Prefer observable results. Use focused white-box probes for physical invariants, ABI packing and numerical boundaries, paired with production image/inspection checks. Formula mirrors establish implementation agreement, not independent physical truth.
-
-Do not freeze incidental counts, allocation sizes, ordering or error text. Exact assertions suit catalogue provenance, energy signs, schema discriminants and specified storage limits. Do not replace meaningful references with “finite/nonzero” checks.
-
-Use [fast-check](https://fast-check.dev/docs/core-blocks/runners/) on bounded domains and short state sequences. Construct valid coupled inputs; add explicit axis, horizon and signed-zero cases. Test rejection only at external boundaries (links, storage, files), not for internal preconditions. Preserve shrinking, seed/path and concrete counterexamples for [replay](https://fast-check.dev/docs/tutorials/quick-start/read-test-reports/). GPU properties reuse resources but reset each case and read back completed sequences.
-
-[Browser assertions](https://playwright.dev/docs/best-practices) use accessible roles and awaited outcomes. Check revision/lifetime behavior at the worker boundary; sleeps and private call counts do not prove GPU completion. Always clean up mounts, persistence changes, workers and devices.
-
-[GPU support](../../tests/support/gpu.ts) owns devices, error scopes and readback. Device loss and unavailable hardware fail explicitly. `test:ui` covers interaction; `test:visual` produces manual-review captures. Passing capture completion does not approve pixels.
+Combine rows when a change crosses layers. A production build includes static checks. Report unavailable adapters and skipped checks. [GPU support](../../tests/support/gpu.ts) manages devices, error scopes and readback. A successful import or a mocked device cannot establish shader behavior.
 
 ## Reference independence
 
-[hamiltonian.ts](../../tests/reference/hamiltonian.ts) independently differentiates the BL metric and evolves polarization through its connection. Its coordinate domain excludes singular BL boundaries; tighter tolerance cannot certify horizon crossings. Analytic principal/bifurcation families and reversible block histories provide complementary evidence.
+Compare metric, trajectory, endpoint, spectrum, material transfer, detector and display separately. Use the same quantized inputs wherever two paths model the same launch. Choose units and tolerances for each observable. Near a critical orbit, ask which side of the boundary a ray reaches and how far the launch is from the boundary.
 
-[Polarization](../../tests/reference/polarization.ts), [sky](../../tests/reference/sky.ts), [structure](../../tests/reference/structure.ts) and [bloom](../../tests/reference/bloom.ts) references compare observable quantities. Shared formulas/constants limit their independence.
+- The [Boyer–Lindquist Hamiltonian](../../tests/reference/hamiltonian.ts) differentiates the metric and transports vectors with its connection. The [heated reference](../../tests/reference/heated.ts) differentiates a scalar Hamiltonian by finite differences, integrates at fixed Boyer–Lindquist time steps and locates the first exit even after a radial turn. Both calculations use coordinates that become singular at a horizon. Use regular analytic families and block histories there.
+- [Exact dyadic arithmetic](../../tests/reference/dyadic.ts) checks the signs of rounded-input polynomials. [Disk integrals](../../tests/reference/disk.ts) and a [spherical lens](../../tests/reference/lensing.ts) supply separate predictions for radiation and stellar flux. The lens reference uses bisection in periapsis, Simpson quadrature and a finite-difference slope. Hold the angular response fixed. Compare flux in an aperture containing all the intended images and repeat with a brighter source to distinguish background subtraction error from lens error.
+- [Polarization](../../tests/reference/polarization.ts), [sky](../../tests/reference/sky.ts), [structure](../../tests/reference/structure.ts) and [bloom](../../tests/reference/bloom.ts) references test specific operations. Shared formulas and constants limit what agreement can establish.
 
-Compare the same quantized inputs using quantity-specific tolerances. Separate metric, trajectory, endpoint, spectral, material, pixel and display errors. Account for sensitivity rather than using a universal epsilon.
+## Regression cases
 
-Include relevant $a=q=0$, signed-spin, charged, zero/negative-energy, horizon and axis limits. Do not exclude failures with unexplained clamps. Preserve minimized cases and replay provenance.
+Keep the smallest failing input and its origin beside the assertion. For [pixel regressions](../../tests/gpu/visibility.test.ts), preserve the full detector dimensions and camera when tracing a small region. Use a dark sky to isolate foreground emission.
 
-## Regression fixtures
+Use [fast-check](https://fast-check.dev/docs/reference/runners/) to generate bounded, physically consistent inputs. Include explicit axis, horizon, signed-zero and nonpositive-energy cases. Test malformed data at the boundary that receives it.
 
-The two [regression fixtures](../../tests/regressions/) retain wrong inner-horizon reflection and lost foreground emission after an empty material tail. Keep the original camera explicit rather than inheriting changing presets. Assert destinations and retained radiation.
-
-A fixture file or reference-only test does not validate production unless its result is compared.
+For sequences of edits, keep the [model](https://fast-check.dev/docs/guides/model-based-testing/) independent of the implementation. The [session test](../../tests/cpu/session.test.ts) predicts which combinations are valid and compares both the edited and replayed views with that prediction. To [reproduce a failure](https://fast-check.dev/docs/get-started/quick-start/read-test-reports/), pass the reported `seed` and `path` to `fc.assert`. For command sequences, also pass `replayPath` to `fc.commands`.
 
 ## Image and interface acceptance
 
-Inspect shadow/source edges, orientation, continuity, missing regions, stars and highlights. Diagnose optical errors in linear radiance. Record dimensions, epoch, physical inputs, sample sequence, destinations and missing weight.
+`pnpm test:visual` builds a temporary production site and opens it in Chromium at 960 × 600. The [acceptance test](../../tests/visual/acceptance.test.ts) selects each preset by ID, waits for export and saves three files per preset (`classic` and `blue`) under `test-results/visual/`.
 
-Run `pnpm test:visual`, then inspect warm/blue images and their JSON sidecars under `test-results/acceptance-*`. Review open panels, focus, long values and refinement at desktop/narrow sizes, plus jet, interior/naked and plasma views. Apply [visual priorities](../design/experience.md); static SDR images do not validate motion or physical HDR.
+- `<id>.png` is the downloaded image. The test checks dimensions, channel depth and the embedded Display P3 profile. Chromium decodes the download to check contrast and distinguish the warm disk from the blue flow.
+- `<id>.json` is the paired record. Check the view, detector dimensions and 64 samples per pixel. Both presets should have zero missing or extended-range samples at the tested sizes. The test opens another scene and reloads the file through the browser.
+- `<id>-interface.png` captures the application with the controls visible. It includes browser composition and color conversion.
+
+To refresh the README photographs, run `NULLRAY_4K=1 pnpm test:visual`. It uses the same checks at 3840 × 2160 and saves the results under `test-results/4k/`. Review the downloads, then copy each PNG and its matching JSON to [docs/media](../media/) using the names `classic-disk` and `blue-accretion-flow`. Keep interface screenshots out of the gallery.
+
+Inspect the arcs, source edges, shadow, stars, highlights and layout. When investigating differences, compare linear radiance before tone mapping. Record the epoch, dimensions, input, sample sequence, endpoints and missing weight. A file header alone cannot establish picture quality.
+
+For interaction changes, [locate controls by role and accessible name](https://playwright.dev/docs/best-practices). Wait for an observable outcome such as an enabled download. For a settled frame, the [visual test](../../tests/visual/acceptance.test.ts) checks both `aria-busy="false"` on `#observation-state` and a hidden `#retry`. A failure also clears the busy state.
+
+Avoid matching whole messages or sleeping for a fixed delay. Exercise narrow screens, focus, long values, disposal and remounting. Include jet, interior, horizonless and plasma views where relevant. Review motion and HDR on the target display separately. See the [interface guide](../design/experience.md).
 
 ## Performance
 
-Benchmark a specific comparison. Ignored schema-1 artifacts in `test-results/bench/` record executing hardware/browser, source/harness/dependency identities, inputs, raster, samples, epoch and coverage. Source hashing includes the binary catalogue; harness hashing includes shared GPU/readback support.
+Choose the benchmark that measures the change. Use `pnpm bench` when the comparison needs both. The [two harnesses](../../benchmarks/) write results under `test-results/bench/`. The [context](../../benchmarks/context.ts) records the executing device, browser and clock. [Fingerprints](../../benchmarks/source.ts) identify optical code and data separately from the benchmark, its shared support and dependency manifests.
 
-| Harness                                        | Measured scope                                                                                                                                  | Excluded scope                                                      |
-| ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| [CPU](../../benchmarks/cpu.bench.ts)           | Five production workloads: scene update, free-fall camera reuse, disk table, thermal table, stellar tree                                        | Metadata and output hashing                                         |
-| [Optics](../../benchmarks/optics.bench.ts)     | Six reused 320×180, single-sample optical workloads; 1 warmup + 8 measurements; waits for submission completion                                 | Initialization, readback, bloom, presentation                       |
-| [Startup](../../benchmarks/startup.bench.ts)   | Optical pipeline/source construction, uploads, GPU generation, completion and disposal on an existing device; 1 warmup + 5 measurements         | Device acquisition and a genuinely cold browser/driver launch       |
-| [Renderer](../../benchmarks/renderer.bench.ts) | Warm/blue live, 16-sample settle, 64-sample photo and display-only sequences; configured resources, 1 warmup + 3 measurements; waits each frame | Initialization, worker messages, rAF pacing, readback, PNG encoding |
+| Command                                                           | Measured work                                                                                                                                                                 | Outside timing                                    |
+| ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| [`pnpm bench:observation`](../../benchmarks/observation.bench.ts) | Classic and Blue at 960 × 600. First device and frame notifications, then three sequences of eight camera updates, 16-sample settling, 64-sample photography and PNG receipt. | Browser launch, physical scan-out and file writes |
+| [`pnpm bench:optics`](../../benchmarks/optics.bench.ts)           | Each [preset](../../src/scene/presets.ts) at 320 × 180 on reused resources. One warmup and eight single-sample measurements through queue completion.                         | Device setup, readback, bloom and display         |
 
-Renderer live/settle/display workloads use 160×90; photographs use 320×180. Different rasters or sample counts do not establish equal-quality speedup. Inspect recorded inputs rather than assuming benchmark names match UI presets.
+The observation benchmark holds the source epoch fixed. Each turn waits for a completed frame. Settling and photograph times are cumulative from their respective requests. Use `settleSamples` and `photographSamples` to match each frame notification with the number of completed samples per pixel. Export starts from a completed photograph. These times include worker scheduling and message delivery. They cannot predict throughput during a continuous drag.
 
-Compare final linear image error and missing weight at comparable quality, including the whole affected pipeline. Separate initialization and steady state. Fewer rays or scalar radiance sums are not image-error measures.
+Match the inputs, raster and sampling. Compare wall times at similar image error and missing weight. The optical harness saves the replay input, missing and extended sample counts and the sum of absolute RGB values. A black frame stands out in that sum. Spatial errors require a separate comparison. Preserve raw samples. Three to eight measurements cannot establish tail latency. For small differences, interleave comparable runs on the same machine.
 
 ### Timing interpretation
 
-Current [Vitest benchmarks](https://vitest.dev/guide/benchmarking) measure wall-clock milliseconds. GPU callbacks wait for `queue.onSubmittedWorkDone()`, including encoding/submission/completion notification. Setup, readback inspection, hashing and report writes remain outside timing. Renderer sequence checks prevent cached or incomplete work appearing faster. Run GPU workloads serially.
+[Vitest](https://vitest.dev/guide/benchmarking) measures wall-clock time. The optics harness includes command encoding, submission and notification from `queue.onSubmittedWorkDone()`. Neither harness requires GPU timestamps.
 
-Pass-level [timestamps](https://www.w3.org/TR/webgpu/#timestamp) require optional `timestamp-query` and `timestampWrites` on actual passes. Resolve unsigned 64-bit nanoseconds and subtract integers before unit conversion. Precision is reduced; counter resets invalidate negative deltas, and zero deltas do not mean zero work. Keep readback outside measured passes and retain end-to-end wall time. Current reports use `timestampQuery: false`.
-
-Fixed GPU runs are smoke measurements, not confidence or tail-latency estimates. Preserve their raw samples; CPU artifacts retain summary statistics. Select artifacts by matching identities and time, since ignored output can contain obsolete experiments. Longer/interleaved runs need a concrete comparison. No current harness measures worker/rAF pacing or PNG latency.
+For pass-level investigation, [WebGPU timestamps](https://www.w3.org/TR/webgpu/#timestamp) require optional `timestamp-query` and `timestampWrites` on the measured passes. Resolve unsigned 64-bit nanoseconds and subtract integers before converting units. Reject counter resets. A zero interval can reflect reduced precision. Keep readback outside the measured passes. Measure a suspect pass in isolation and retain the [end-to-end comparison](https://webgpufundamentals.org/webgpu/lessons/webgpu-timing.html). Timestamp intervals can overlap. A skipped pass does not update its query slots.

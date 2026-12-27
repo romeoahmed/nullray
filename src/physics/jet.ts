@@ -10,8 +10,16 @@ export interface Jet {
   readonly density: number;
   /** RMS isotropically tangled magnetic-field scale in gauss. */
   readonly field: number;
-  /** Black-hole mass in solar masses, used to convert M to emissivity path length. */
-  readonly massSolar: number;
   /** Low-energy cutoff of the power-law electron distribution, gamma >= gammaMin. */
   readonly gammaMin: number;
+}
+
+/**
+ * Lower bound on |cos θ| inside the jet support in oblate coordinates.
+ * The ratio w(z)/|z| decreases with |z|. At the launch height it gives
+ * the widest cone, including the 1.5-width cutoff for the displaced axis.
+ */
+export function jetConeCosine({ inner, outer, openingAngle }: Jet): number {
+  const slope = Math.tan(openingAngle) * (((outer / inner) ** 2 + 16) / 17) ** 0.2;
+  return 1 / Math.hypot(1, 1.5 * slope);
 }

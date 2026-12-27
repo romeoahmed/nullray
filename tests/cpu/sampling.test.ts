@@ -1,37 +1,21 @@
-import * as fc from "fast-check";
 import { expect, test } from "vitest";
 
 import { sampleCounts, sampleOffset } from "../../src/gpu/imaging/sampling.ts";
 
-test("settled pixel quadrature spreads unique samples and integrates affine radiance without bias", async () => {
-  const points = Array.from({ length: sampleCounts.settle }, (_, i) => sampleOffset("settle", i));
-  expect(new Set(points.map(([x, y]) => `${x},${y}`)).size).toBe(points.length);
-  for (const axis of [0, 1] as const) {
-    const values = points.map((point) => point[axis]);
-    expect(Math.min(...values)).toBeLessThan(-0.25);
-    expect(Math.max(...values)).toBeGreaterThan(0.25);
-  }
-  await fc.assert(
-    fc.property(
-      fc.tuple(
-        fc.double({ min: -100, max: 100, noNaN: true }),
-        fc.double({ min: -100, max: 100, noNaN: true }),
-        fc.double({ min: 0, max: 100, noNaN: true }),
-      ),
-      ([a, b, c]) => {
-        const mean = points.reduce((sum, [x, y]) => sum + a * x + b * y + c, 0) / points.length;
-        expect(Math.abs(mean - c)).toBeLessThan(1e-12);
-      },
-    ),
-  );
-});
-
-test("image sample sequences stay inside the detector pixel", () => {
-  for (const mode of ["live", "settle", "photograph"] as const) {
-    for (let i = 0; i < sampleCounts[mode]; i++) {
-      expect(sampleOffset(mode, i).every((x) => Number.isFinite(x) && x > -0.5 && x < 0.5)).toBe(
-        true,
-      );
+test.for(["settle", "photograph"] as const)(
+  "%s integrates affine light over a centered detector pixel",
+  (mode) => {
+    const samples = sampleCounts[mode];
+    const points = Array.from({ length: samples }, (_, i) => sampleOffset(mode, i));
+    expect(new Set(points.map(([x, y]) => `${x},${y}`)).size).toBe(samples);
+    for (const axis of [0, 1] as const) {
+      // The shader receives binary32 jitter. Measure the first moment after upload rounding.
+      const coordinates = points.map((point) => Math.fround(point[axis]));
+      expect(coordinates.every((value) => Math.abs(value) < 0.5)).toBe(true);
+      expect(Math.abs(coordinates.reduce((a, b) => a + b, 0) / samples)).toBeLessThan(1e-8);
+      const strata = mode === "settle" ? 4 : axis === 0 ? 64 : 27;
+      const occupied = new Set(coordinates.map((x) => Math.floor((x + 0.5) * strata)));
+      expect(occupied.size).toBe(strata);
     }
-  }
-});
+  },
+);

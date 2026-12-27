@@ -1,28 +1,27 @@
 import { initialBlock } from "../physics/atlas.ts";
 import type { SpacetimeBlock } from "../physics/atlas.ts";
-import { createDiskProfile } from "../physics/disk.ts";
+import { isco } from "../physics/circular-orbits.ts";
+import { createDiskProfile, steadyTemperature } from "../physics/disk.ts";
 import type { DiskProfile } from "../physics/disk.ts";
-import {
-  advanceGeodesic,
-  createGeodesic,
-  orbitPoint,
-  orbitTangent,
-  regularOrbit,
-} from "../physics/geodesic.ts";
-import { horizonRadii, kerrGeometry } from "../physics/geometry.ts";
-import type { KerrGeometry } from "../physics/geometry.ts";
+import { observerWorldline, orbitPoint, orbitTangent, regularOrbit } from "../physics/geodesic.ts";
+import { kerrGeometry } from "../physics/geometry.ts";
+import type { KerrGeometry, KerrMetric } from "../physics/geometry.ts";
+import { advanceGeodesic } from "../physics/integration.ts";
 import {
   boostFrame,
   comovingFrame,
   coordinateObserver,
+  launchMatrix,
   principalFrame,
   staticObserver,
   zamoObserver,
 } from "../physics/observer.ts";
 import type { ObserverFrame } from "../physics/observer.ts";
-import type { Spacetime } from "../physics/spacetime.ts";
+import { stellarLens } from "../physics/stellar-lens.ts";
+import type { StellarLens } from "../physics/stellar-lens.ts";
+import { gyroscopeFrame } from "../physics/transport.ts";
 import type { Vec3 } from "../physics/vector.ts";
-import { finite, record, vector3 } from "./decode.ts";
+import { finite, positiveNormalF32, record, vector3 } from "./decode.ts";
 import type { Result } from "./decode.ts";
 import type { Disk, Observer, Scene } from "./scene.ts";
 
@@ -37,12 +36,22 @@ import type { Disk, Observer, Scene } from "./scene.ts";
 export type PhysicalObserver =
   | { readonly kind: "regular" | "static" | "zamo" }
   | { readonly kind: "custom"; readonly velocity: Vec3 }
-  | { readonly kind: "freefall"; readonly velocity: Vec3; readonly properTime: number };
+  | {
+      readonly kind: "freefall";
+      readonly velocity: Vec3;
+      readonly properTime: number;
+      readonly orientation: "local" | "gyroscope";
+    };
 
 /** Finite endpoint of a physical observer, independent of the camera and emitting sources. */
 interface PreparedObserver {
   readonly geometry: KerrGeometry;
   readonly frame: ObserverFrame;
+  /** Four-velocity at the input position in the placement chart, before any free fall. */
+  readonly initialVelocity: ObserverFrame["velocity"];
+  readonly launch: Float32Array<ArrayBuffer>;
+  /** The vacuum sky projects the catalogue directly at Schwarzschild radii ≥ 6 M. */
+  readonly lens: StellarLens | null;
   readonly block: SpacetimeBlock;
   /** Change in null-chart time along the observer worldline, including coordinate transitions. */
   readonly timeOffset: number;
@@ -57,6 +66,10 @@ interface PreparedObserver {
  */
 export interface PreparedScene extends PreparedObserver {
   readonly disk: DiskProfile;
+  /** Least representable exterior radius on the stable branch, if supported. */
+  readonly isco: number | null;
+  /** Effective temperature in kelvin. A prescribed appearance supplies its own scale. */
+  readonly peakTemperature: number | null;
 }
 
 const fail = (error: string) => ({ ok: false, error }) as const;
@@ -71,7 +84,7 @@ export function decodePhysicalObserver(input: unknown): PhysicalObserver | undef
   if (!record(input)) {
     return undefined;
   }
-  const { kind, velocity, properTime } = input;
+  const { kind, velocity, properTime, orientation } = input;
   if (kind === "regular" || kind === "static" || kind === "zamo") {
     return { kind };
   }
@@ -86,32 +99,46 @@ export function decodePhysicalObserver(input: unknown): PhysicalObserver | undef
   if (kind === "custom") {
     return { kind, velocity: vector };
   }
-  if (!finite(properTime) || properTime < 0) {
+  if (
+    !finite(properTime) ||
+    properTime < 0 ||
+    (orientation !== "local" && orientation !== "gyroscope")
+  ) {
     return undefined;
   }
-  return { kind, velocity: vector, properTime };
+  return { kind, velocity: vector, properTime, orientation };
 }
 
 /** Select a local frame or advance a free-fall worldline without mutating its launch data. */
-function observerEndpoint(space: Spacetime, geometry: KerrGeometry, placement: Observer) {
+function observerEndpoint(geometry: KerrGeometry, placement: Observer) {
+  const { space } = geometry;
   const observer = placement.motion;
-  const local = (frame: ObserverFrame | undefined) =>
-    ({
-      ok: true,
+  const local = (frame: ObserverFrame | undefined) => {
+    if (!frame) {
+      return fail(
+        observer.kind === "static" || observer.kind === "zamo"
+          ? "This stationary observer requires a timelike circular worldline."
+          : "This coordinate velocity is outside the observer's light cone.",
+      );
+    }
+    return {
+      ok: true as const,
       value: {
         geometry,
         frame,
+        initialVelocity: frame.velocity,
         block: initialBlock(space, placement.radius, placement.chart),
         timeOffset: 0,
       },
-    }) as const;
+    };
+  };
   switch (observer.kind) {
     case "regular":
       return local(principalFrame(geometry));
     case "static":
       return local(staticObserver(geometry));
     case "zamo":
-      return local(zamoObserver(geometry, space.spin));
+      return local(zamoObserver(geometry));
     case "custom":
       return local(coordinateObserver(geometry, observer.velocity));
     case "freefall": {
@@ -120,7 +147,7 @@ function observerEndpoint(space: Spacetime, geometry: KerrGeometry, placement: O
         return fail("The launch velocity must have magnitude below the speed of light.");
       }
       const result = advanceGeodesic(
-        createGeodesic(space, geometry, initial.velocity, 1),
+        observerWorldline(geometry, initial, observer.orientation),
         observer.properTime,
         { parameter: "proper" },
       );
@@ -128,7 +155,9 @@ function observerEndpoint(space: Spacetime, geometry: KerrGeometry, placement: O
         return fail(
           result.kind === "singularity"
             ? "The free-falling observer reaches a curvature singularity before this proper time."
-            : "The requested worldline is numerically unresolved.",
+            : observer.orientation === "gyroscope"
+              ? "The gyroscope could not be transported to this event. Try a shorter interval or local axes."
+              : "The requested worldline is numerically unresolved.",
         );
       }
       const regular = regularOrbit(result.path);
@@ -138,11 +167,18 @@ function observerEndpoint(space: Spacetime, geometry: KerrGeometry, placement: O
       if (!end || !tangent || !regular) {
         return fail("The worldline has no regular finite endpoint.");
       }
+      const frame = regular.state.triad
+        ? gyroscopeFrame(end, tangent, regular.state.triad)
+        : comovingFrame(end, tangent);
+      if (!frame) {
+        return fail("No accurate orthonormal observer frame could be formed at this proper time.");
+      }
       return {
         ok: true,
         value: {
           geometry: end,
-          frame: comovingFrame(end, tangent),
+          frame,
+          initialVelocity: initial.velocity,
           block: result.path.block,
           timeOffset: regular.state.radial[2],
         },
@@ -151,45 +187,55 @@ function observerEndpoint(space: Spacetime, geometry: KerrGeometry, placement: O
   }
 }
 
+/** Frame alignment in the spherical limit, independent of the camera look direction. */
+function isRadialObserver(motion: PhysicalObserver) {
+  switch (motion.kind) {
+    case "static":
+    case "regular":
+    case "zamo":
+      return true;
+    case "custom":
+      return motion.velocity.every((component) => component === 0);
+    case "freefall":
+      return motion.velocity[1] === 0 && motion.velocity[2] === 0;
+  }
+}
+
 /** Prepare and validate one complete endpoint; camera controls cannot supply observer velocity. */
-function prepareObserver(space: Spacetime, placement: Observer): Result<PreparedObserver> {
+function prepareObserver(
+  space: KerrMetric,
+  placement: Observer,
+  prior: StellarLens | null | undefined,
+): Result<PreparedObserver> {
   const launch = kerrGeometry(space, placement);
-  if (
-    !launch ||
-    !(Math.fround(launch.sigma) > 0) ||
-    !Number.isFinite(Math.fround(launch.sigma)) ||
-    !Number.isFinite(Math.fround(launch.factor))
-  ) {
+  if (!launch || !positiveNormalF32(launch.sigma) || !Number.isFinite(Math.fround(launch.factor))) {
     return fail(
       "The observer lies on a curvature singularity or outside the representable geometry.",
     );
   }
-  const endpoint = observerEndpoint(space, launch, placement);
+  const endpoint = observerEndpoint(launch, placement);
   if (!endpoint.ok) {
     return endpoint;
   }
-  const { geometry, frame, block, timeOffset } = endpoint.value;
+  const { geometry, frame, timeOffset } = endpoint.value;
+  const matrix = launchMatrix(geometry, frame, isRadialObserver(placement.motion));
   if (
-    !frame ||
     ![frame.velocity, frame.radial, frame.polar, frame.azimuthal].every((axis) =>
       axis.every((value) => Number.isFinite(Math.fround(value))),
-    )
-  ) {
-    return fail(
-      placement.motion.kind === "static" || placement.motion.kind === "zamo"
-        ? "This stationary observer requires a timelike circular worldline."
-        : "This coordinate velocity is outside the observer's light cone.",
-    );
-  }
-  if (
+    ) ||
+    !matrix.every(Number.isFinite) ||
     !Number.isFinite(Math.fround(timeOffset)) ||
-    !(Math.fround(geometry.sigma) > 0) ||
-    !Number.isFinite(Math.fround(geometry.sigma)) ||
+    !positiveNormalF32(geometry.sigma) ||
     !Number.isFinite(Math.fround(geometry.factor))
   ) {
     return fail("The observer endpoint exceeds the representable geometry or clock.");
   }
-  return { ok: true, value: { geometry, frame, block, timeOffset } };
+  const radius = Math.fround(geometry.point.radius);
+  let lens: StellarLens | null = null;
+  if (space.roots.kind === "single" && radius >= 6) {
+    lens = prior?.radius === radius ? prior : stellarLens(radius);
+  }
+  return { ok: true, value: { ...endpoint.value, launch: matrix, lens } };
 }
 
 /** Compare only inputs that change the worldline; camera axes and field of view are independent. */
@@ -215,9 +261,26 @@ function sameObserver(left: Observer, right: Observer): boolean {
       return (
         b.kind === "freefall" &&
         a.properTime === b.properTime &&
+        a.orientation === b.orientation &&
         a.velocity.every((value, axis) => value === b.velocity[axis])
       );
   }
+}
+
+/** Round the positive ISCO outward. Nearest-even can put a source below its stability boundary. */
+export function diskLimit(space: KerrMetric): number | null {
+  const value = isco(space, 1);
+  if (value === null) {
+    return null;
+  }
+  const rounded = Math.fround(value);
+  if (rounded >= value) {
+    return rounded;
+  }
+  const bytes = new DataView(new ArrayBuffer(4));
+  bytes.setFloat32(0, rounded);
+  bytes.setUint32(0, bytes.getUint32(0) + 1);
+  return bytes.getFloat32(0);
 }
 
 /**
@@ -228,43 +291,68 @@ function sameObserver(left: Observer, right: Observer): boolean {
  * unchanged free-fall endpoint independently of camera edits. Returned arrays
  * may alias the previous scene and must not be mutated by consumers.
  *
+ * @param edge - Outward-rounded exterior ISCO for this metric, if available.
  * @returns A complete prepared value, or an error for unsupported observer/source data.
  */
 export function prepareScene(
-  space: Spacetime,
+  space: KerrMetric,
   placement: Observer,
   source: Disk,
+  edge: number | null,
+  massSolar: number,
   previous?: Scene,
 ): Result<PreparedScene> {
-  const reusable =
-    previous?.space.spin === space.spin && previous.space.charge === space.charge
-      ? previous
-      : undefined;
+  const reusable = previous?.space === space ? previous : undefined;
   const observer =
     reusable && sameObserver(placement, reusable.observer)
       ? { ok: true as const, value: reusable.prepared }
-      : prepareObserver(space, placement);
+      : prepareObserver(space, placement, reusable?.prepared.lens);
   if (!observer.ok) {
     return observer;
   }
   const { geometry } = observer.value;
-  if (!(source.inner > (horizonRadii(space).at(-1) ?? 0))) {
+  const { roots } = space;
+  const inner = source.inner === "isco" ? edge : source.inner;
+  const { outer, accretionRate } = source;
+  if (inner === null) {
+    return fail(
+      roots.kind === "extremal"
+        ? "The ISCO limit coincides with the horizon. Fix the inner edge outside 1 M."
+        : "Following the ISCO requires a black hole. Choose a fixed inner edge.",
+    );
+  }
+  if (!(
+    inner > 0 &&
+    outer > inner &&
+    positiveNormalF32(inner ** 2) &&
+    positiveNormalF32(outer ** 2)
+  )) {
+    return fail("The emitting annulus requires finite ordered positive radii.");
+  }
+  if (edge !== null && inner < edge) {
+    return fail(
+      `The fixed inner edge falls below the ISCO. Follow the ISCO or set at least ${Number(edge.toPrecision(9))} M.`,
+    );
+  }
+  if (roots.kind !== "none" && inner <= roots.outer) {
     return fail("The emitting annulus must lie in the positive-radius exterior.");
   }
-  const { radius, inclination } = geometry.point;
-  if (
-    Math.fround(inclination) === Math.fround(Math.PI / 2) &&
-    radius >= source.inner &&
-    radius <= source.outer
-  ) {
+  const radius = Math.fround(geometry.point.radius);
+  if (Math.fround(geometry.principal[3]) === 0 && radius >= inner && radius <= outer) {
     return fail("The observer cannot lie on the emitting disk surface.");
   }
   try {
+    const old = reusable?.prepared.disk;
     const disk =
-      reusable?.disk.inner === source.inner && reusable.disk.outer === source.outer
-        ? reusable.prepared.disk
-        : createDiskProfile(space, source.inner, source.outer);
-    return { ok: true, value: { ...observer.value, disk } };
+      old?.inner === inner && old.outer === outer ? old : createDiskProfile(space, inner, outer);
+    const peakTemperature =
+      accretionRate === null
+        ? null
+        : Math.fround(steadyTemperature(disk, massSolar, accretionRate));
+    if (peakTemperature !== null && !positiveNormalF32(peakTemperature)) {
+      return fail("The mass and accretion rate give an unrepresentable disk temperature.");
+    }
+    return { ok: true, value: { ...observer.value, disk, isco: edge, peakTemperature } };
   } catch (error) {
     return fail(
       error instanceof Error

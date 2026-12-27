@@ -1,5 +1,4 @@
 import { presentationOf } from "../scene/presentation.ts";
-import { sceneInput } from "../scene/scene.ts";
 import type { Session } from "../scene/session.ts";
 import type { RenderEvent, RenderRequest } from "./protocol.ts";
 
@@ -23,7 +22,8 @@ export function createRenderClient(
   const offscreen = canvas.transferControlToOffscreen();
   let phase: "active" | "failed" | "disposed" = "active";
   let revision = 0;
-  let scheduled = 0;
+  let selection = 0;
+  let scheduled: number | undefined;
   let previous: Session | undefined;
   let requested:
     | {
@@ -42,7 +42,14 @@ export function createRenderClient(
       lifetime.dispose();
       return;
     }
-    if (phase === "active" && (!("revision" in data) || data.revision === revision)) {
+    if (
+      phase === "active" &&
+      (!("revision" in data) || data.revision === revision) &&
+      (!("selection" in data) || data.selection === selection)
+    ) {
+      if (data.type === "frame" && data.animated) {
+        schedule();
+      }
       receive(data);
     }
   });
@@ -51,27 +58,48 @@ export function createRenderClient(
     if (phase !== "active") {
       return;
     }
-    phase = "failed";
-    cancelAnimationFrame(scheduled);
-    scheduled = 0;
-    requested = undefined;
+    stop("failed");
     receive({ type: "error", message: error.message || "The render worker stopped." });
   });
   send({ type: "initialize", canvas: offscreen }, [offscreen]);
   const lifetime = owned.move();
 
+  function cancelFrame() {
+    if (scheduled !== undefined) {
+      cancelAnimationFrame(scheduled);
+      scheduled = undefined;
+    }
+  }
+
+  function stop(next: "failed" | "disposed") {
+    phase = next;
+    cancelFrame();
+    requested = undefined;
+    previous = undefined;
+  }
+
+  // Input and playback share a frame. A queued edit always takes priority.
+  function schedule() {
+    scheduled ??= requestAnimationFrame(() => {
+      scheduled = undefined;
+      if (requested) {
+        flush();
+      } else {
+        send({ type: "tick", revision });
+      }
+    });
+  }
+
   function flush() {
-    scheduled = 0;
-    if (!requested || phase !== "active") {
+    cancelFrame();
+    if (!requested) {
       return;
     }
     const { session, hdr, visible, width, height, time } = requested;
     send({
       type: "update",
       revision,
-      ...(previous?.view.scene !== session.view.scene
-        ? { scene: sceneInput(session.view.scene) }
-        : {}),
+      ...(previous?.view.scene !== session.view.scene ? { scene: session.view.scene } : {}),
       ...(previous?.view.appearance !== session.view.appearance
         ? { appearance: session.view.appearance }
         : {}),
@@ -92,10 +120,13 @@ export function createRenderClient(
     /** Flush pending intent, then inspect a normalized image point; the default is the center. */
     inspect(point: readonly [number, number] = [0.5, 0.5]) {
       if (phase === "active") {
-        cancelAnimationFrame(scheduled);
         flush();
-        send({ type: "inspect", revision, point });
+        send({ type: "inspect", revision, selection: ++selection, point });
       }
+    },
+    /** Discard late replies even when closing the inspector leaves the view unchanged. */
+    cancelInspection() {
+      selection++;
     },
     /**
      * Coalesce a session update while preserving a pending explicit epoch restore.
@@ -127,10 +158,9 @@ export function createRenderClient(
         ...(epoch === undefined ? {} : { time: epoch }),
       };
       if (!visible || width === 0 || height === 0) {
-        cancelAnimationFrame(scheduled);
         flush();
-      } else if (!scheduled) {
-        scheduled = requestAnimationFrame(flush);
+      } else {
+        schedule();
       }
       return revision;
     },
@@ -159,11 +189,7 @@ export function createRenderClient(
         return;
       }
       const active = phase === "active";
-      phase = "disposed";
-      cancelAnimationFrame(scheduled);
-      scheduled = 0;
-      requested = undefined;
-      previous = undefined;
+      stop("disposed");
       if (active) {
         send({ type: "dispose" });
       } else {

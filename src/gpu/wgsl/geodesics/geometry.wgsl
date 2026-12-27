@@ -29,25 +29,65 @@ fn kerr_geometry(space: vec2f, point: vec3f, chart: f32) -> KerrGeometry {
   );
 }
 
+/** Rebuild the local frame from a transported direction. On the axis use a fixed meridian. */
+fn kerr_geometry_from_direction(space: vec2f, radius: f32, direction: vec3f, chart: f32) -> KerrGeometry {
+  let n = normalize(direction);
+  let a = space.x;
+  let sigma = radius * radius + a * a * n.z * n.z;
+  let position = radius * n + chart * a * cross(vec3f(0, 0, 1), n);
+  let cylindrical = length(n.xy);
+  var polar = vec3f(n.z, 0, 0);
+  var azimuthal = vec3f(0, 1, 0);
+  if (cylindrical > 0) {
+    polar = vec3f(n.z * n.xy / cylindrical, -cylindrical);
+    azimuthal = vec3f(-n.y, n.x, 0) / cylindrical;
+  }
+  return KerrGeometry(position, n, polar, azimuthal, radius, a, sigma,
+    (2 * radius - space.y * space.y) / sigma, chart);
+}
+
 fn kerr_lower(g: KerrGeometry, tangent: vec4f) -> vec4f {
   let k = vec4f(1, g.chart * g.direction);
   return vec4f(-tangent.x, tangent.yzw) + g.factor * dot(k, tangent) * k;
 }
 
-fn kerr_raise(g: KerrGeometry, covector: vec4f) -> vec4f {
-  let k = vec4f(-1, g.chart * g.direction);
-  return vec4f(-covector.x, covector.yzw) - g.factor * dot(k, covector) * k;
+struct DiskOrbit {
+  velocity: vec4f,
+  omega: f32,
+  shift: f32, // (r² + a²) Ω − a
+  axial: f32, // uφ / sin θ
+}
+
+/** (r² + a²) Ω − a. Rationalize √(r−q²) − a near a prograde extremal throat. */
+fn disk_shift(r: f32, a: f32, u: f32, denominator: f32, discriminant: f32) -> f32 {
+  var gap = u - a;
+  if (a > 0) { gap = (r - 1 + discriminant) / (u + a); }
+  return (r * r / denominator) * gap;
 }
 
 /**
- * Circular KS emitter with coordinate angular velocity Ω and stationary side ±1.
- * Returns zero if the circular worldline is not timelike.
+ * The neutral positive-Ω branch continued at fixed Ω off the midplane.
+ * Factor the circular norm as [Δ(1−aΩsin²θ)²−sin²θ((r²+a²)Ω−a)²]/Σ.
+ * A zero velocity means the circular prescription is not timelike here.
  */
-fn kerr_circular_velocity(g: KerrGeometry, omega: f32, side: i32) -> vec4f {
-  let trial = vec4f(1, omega * cross(vec3f(0, 0, 1), g.position));
-  let norm = -dot(kerr_lower(g, trial), trial);
-  if (!(norm > 0)) { return vec4f(0); }
-  return (f32(side) * inverseSqrt(norm)) * trial;
+fn disk_orbit(g: KerrGeometry, u: f32, discriminant: f32, side: i32) -> DiskOrbit {
+  let r = g.radius;
+  let a = g.spin;
+  let denominator = r * r + a * u;
+  if (!(denominator > 0)) { return DiskOrbit(); }
+  let c2 = g.direction.z * g.direction.z;
+  let first = (r * r + a * u * c2) / denominator;
+  let second = disk_shift(r, a, u, denominator, discriminant);
+  let delta = (r - 1) * (r - 1) - discriminant;
+  let norm = (delta * first * first - (1 - c2) * second * second) / g.sigma;
+  if (!(norm > 0)) { return DiskOrbit(); }
+  let omega = u / denominator;
+  let trial = vec4f(1, omega * vec3f(-g.position.y, g.position.x, 0));
+  let ut = f32(side) * inverseSqrt(norm);
+  // Both the redshift and the axial momentum need the small difference
+  // (r² + a²) Ω − a = r² (u − a) / (r² + a u) near an extremal inner edge.
+  let axial = -g.polar.z * ut * (((r * r + a * a) / g.sigma) * second + a * (delta / g.sigma) * first);
+  return DiskOrbit(ut * trial, omega, second, axial);
 }
 
 /**
@@ -74,6 +114,15 @@ struct KerrMotion {
   angular: vec3f,
 }
 
+/** Restore quadratic and angular data from the regular linear components. */
+fn kerr_motion_data(g: KerrGeometry, data: vec4f, mass_squared: f32) -> KerrMotion {
+  let a = g.spin;
+  let cosine = g.direction.z;
+  let carter = data.z * data.z + cosine * cosine * (a * a * (mass_squared - data.x * data.x) + data.w * data.w);
+  return KerrMotion(vec4f(data.x, -g.polar.z * data.w, carter, mass_squared), data.y,
+    data.z * g.azimuthal - data.w * g.polar);
+}
+
 fn kerr_motion(g: KerrGeometry, tangent: vec4f, mass_squared: f32) -> KerrMotion {
   let p = kerr_lower(g, tangent);
   let sine = -g.polar.z;
@@ -83,9 +132,7 @@ fn kerr_motion(g: KerrGeometry, tangent: vec4f, mass_squared: f32) -> KerrMotion
   let phi_momentum = dot(g.azimuthal, p.yzw);
   let polar = g.radius * theta_momentum + g.chart * g.spin * cosine * phi_momentum;
   let scaled_l = g.radius * phi_momentum - g.chart * g.spin * (sine * n_momentum + cosine * theta_momentum);
-  let carter = polar * polar + cosine * cosine * (g.spin * g.spin * (mass_squared - p.x * p.x) + scaled_l * scaled_l);
   let radial = g.sigma * dot(g.direction, tangent.yzw) + g.chart * g.spin * sine *
     (-g.chart * g.spin * cosine * dot(g.polar, tangent.yzw) + g.radius * dot(g.azimuthal, tangent.yzw));
-  return KerrMotion(vec4f(-p.x, sine * scaled_l, carter, mass_squared), radial,
-    polar * g.azimuthal - scaled_l * g.polar);
+  return kerr_motion_data(g, vec4f(-p.x, radial, polar, scaled_l), mass_squared);
 }

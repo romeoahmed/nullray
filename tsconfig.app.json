@@ -1,15 +1,9 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "types": ["vite/client", "@types/web"]
+    "lib": ["ESNext", "DOM"],
+    "types": ["vite/client"]
   },
-  "include": [
-    "src",
-    "tests/browser",
-    "tests/gpu",
-    "tests/visual",
-    "tests/support",
-    "benchmarks/*.ts"
-  ],
-  "exclude": ["src/runtime/worker", "benchmarks/cpu*.bench.ts"]
+  "include": ["src", "tests/browser", "tests/gpu", "tests/support", "benchmarks/*.ts"],
+  "exclude": ["src/runtime/worker"]
 }

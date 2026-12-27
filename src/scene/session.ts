@@ -2,7 +2,13 @@ import { createAppearance } from "./appearance.ts";
 import { initialCamera } from "./camera.ts";
 import { mapResult } from "./decode.ts";
 import type { Result } from "./decode.ts";
-import { analyzerValue, displayControls, displayValue } from "./presentation.ts";
+import {
+  diagnosticError,
+  analyzerValue,
+  displayControls,
+  displayValue,
+  isPhotographic,
+} from "./presentation.ts";
 import { createScene, initialScene } from "./scene.ts";
 import type { SceneInput } from "./scene.ts";
 import type { SavedView } from "./view.ts";
@@ -38,10 +44,7 @@ export type Action =
   | { readonly type: "diagnostic"; readonly value: SavedView["diagnostic"] }
   | { readonly type: "navigation"; readonly value: SavedView["navigation"] }
   | { readonly type: "restore"; readonly value: SavedView }
-  | { readonly type: "toggle-motion" | "refine" | "reset-camera" };
-
-/** Complete session replacement, or a validation error with no state change. */
-export type Transition = Result<Session>;
+  | { readonly type: "toggle-motion" | "refine" | "reset-camera" | "close-photo" };
 
 /**
  * Apply one typed action as an atomic session replacement.
@@ -53,15 +56,29 @@ export type Transition = Result<Session>;
  *
  * @returns The accepted session, or a domain error with no partial state change.
  */
-export function transition(state: Session, action: Action): Transition {
+export function transition(state: Session, action: Action): Result<Session> {
   const { view } = state;
   const replaceView = (patch: Partial<SavedView>): Session => ({
     ...state,
     view: { ...view, ...patch },
   });
+  function applyScene(
+    result: Result<SavedView["scene"]>,
+    navigation = view.navigation,
+  ): Result<Session> {
+    if (!result.ok) {
+      return result;
+    }
+    const scene = result.value;
+    const error = diagnosticError(scene, view.diagnostic);
+    if (error) {
+      return { ok: false, error };
+    }
+    return { ok: true, value: replaceView({ scene, navigation }) };
+  }
   switch (action.type) {
     case "scene": {
-      return mapResult(createScene(action.value, view.scene), (scene) => replaceView({ scene }));
+      return applyScene(createScene(action.value, view.scene));
     }
     case "analyzer": {
       const { value } = action;
@@ -94,7 +111,11 @@ export function transition(state: Session, action: Action): Transition {
     }
     case "display":
       return { ok: true, value: replaceView({ display: action.value }) };
-    case "diagnostic":
+    case "diagnostic": {
+      const error = diagnosticError(view.scene, action.value);
+      if (error) {
+        return { ok: false, error };
+      }
       return {
         ok: true,
         value: {
@@ -103,12 +124,13 @@ export function transition(state: Session, action: Action): Transition {
           view: { ...view, diagnostic: action.value },
         },
       };
+    }
     case "navigation": {
       const scene =
         action.value === "orbit"
           ? createScene({ ...view.scene, camera: initialCamera }, view.scene)
           : { ok: true as const, value: view.scene };
-      return mapResult(scene, (value) => replaceView({ navigation: action.value, scene: value }));
+      return applyScene(scene, action.value);
     }
     case "restore":
       return { ok: true, value: { ...state, view: action.value, motion: "paused" } };
@@ -117,16 +139,18 @@ export function transition(state: Session, action: Action): Transition {
         ok: true,
         value: { ...state, motion: state.motion === "playing" ? "paused" : "playing" },
       };
+    case "close-photo":
+      return { ok: true, value: { ...state, motion: "paused" } };
     case "refine":
-      return view.diagnostic === "image"
+      return isPhotographic(view.diagnostic)
         ? { ok: true, value: { ...state, motion: "refining" } }
-        : { ok: false, error: "Choose the image view before refining a photograph." };
+        : { ok: false, error: "Choose Image or Vacuum sky to take a photograph." };
     case "reset-camera": {
       const scene = createScene(
         { ...view.scene, observer: initialScene.observer, camera: initialCamera },
         view.scene,
       );
-      return mapResult(scene, (value) => replaceView({ scene: value, navigation: "orbit" }));
+      return applyScene(scene, "orbit");
     }
   }
 }

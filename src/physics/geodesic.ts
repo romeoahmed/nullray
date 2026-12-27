@@ -1,16 +1,18 @@
-import { chartPrimitives, crossExtremalHorizon, crossHorizon, initialBlock } from "./atlas.ts";
+import { chartPrimitives, initialBlock } from "./atlas.ts";
 import type { SpacetimeBlock } from "./atlas.ts";
-import { chartSign, combine, horizons, kerrGeometry } from "./geometry.ts";
-import type { FourVector, KerrChart, KerrGeometry, KerrPoint } from "./geometry.ts";
+import { chartSign, scaleFour, kerrGeometry, radialDelta } from "./geometry.ts";
+import type { FourVector, KerrChart, KerrGeometry, KerrMetric, KerrPoint } from "./geometry.ts";
 import { motionFromTangent } from "./motion.ts";
 import type { MotionConstants } from "./motion.ts";
+import type { ObserverFrame } from "./observer.ts";
 import type { PlasmaProfile } from "./plasma.ts";
-import type { Spacetime } from "./spacetime.ts";
+import { changeTriadChart, parallelRate } from "./transport.ts";
+import type { Triad } from "./transport.ts";
 import { cross, linear } from "./vector.ts";
 import type { Vec3 } from "./vector.ts";
 
 /** Polynomial coordinate used for radial motion; neither choice changes the spacetime block. */
-export type RadialChart = "radius" | "inverse";
+type RadialChart = "radius" | "inverse";
 
 /**
  * Reduced state in the active radial and null/bifurcation charts.
@@ -24,6 +26,8 @@ export interface OrbitState {
   readonly radial: FourVector;
   readonly direction: Vec3;
   readonly angular: Vec3;
+  /** Optional spacelike gyroscope axes in the active Cartesian chart. */
+  readonly triad?: Triad;
 }
 
 /** Corotating logarithmic Kruskal amplitude at one nondegenerate bifurcation surface. */
@@ -44,7 +48,7 @@ interface BifurcationPatch {
  * metric-null geodesics. The time-dependent heated field is GPU-only.
  */
 export interface Geodesic {
-  readonly space: Spacetime;
+  readonly space: KerrMetric;
   readonly constants: MotionConstants;
   readonly chart: KerrChart;
   readonly radialChart: RadialChart;
@@ -61,24 +65,22 @@ export interface Geodesic {
  * @param block - Starting source domain; defaults to the placement convention.
  * @param plasma - Optional stationary separable profile for massless refracted rays.
  * @returns A new path borrowing the supplied spacetime, block, and plasma records.
- * The caller supplies matching geometry and physically normalized tangent data;
- * a plasma profile applies only to massless rays.
+ * The caller supplies a physically normalized tangent. A plasma profile applies only to massless rays.
  */
 export function createGeodesic(
-  space: Spacetime,
   geometry: KerrGeometry,
   tangent: FourVector,
   massSquared: 0 | 1,
   time = 0,
-  block = initialBlock(space, geometry.point.radius, geometry.point.chart),
+  block = initialBlock(geometry.space, geometry.point.radius, geometry.point.chart),
   plasma: PlasmaProfile | null = null,
 ): Geodesic {
-  const initial = motionFromTangent(space, geometry, tangent, massSquared);
+  const initial = motionFromTangent(geometry, tangent, massSquared);
   const radius = geometry.point.radius;
   const inverse = Math.abs(radius) > 1;
   const sign = chartSign(geometry.point.chart);
   return {
-    space,
+    space: geometry.space,
     plasma,
     bifurcation: null,
     block,
@@ -102,81 +104,20 @@ export function createGeodesic(
   };
 }
 
-/** Advance the atlas across the horizons crossed by one monotone radial segment. */
-function continuationBlock(path: Geodesic, end: OrbitState, step: number): SpacetimeBlock {
-  if (path.block.kind === "disconnected") {
-    return path.block;
+/** Launch a timelike orbit. Only a gyroscope carries orientation between events. */
+export function observerWorldline(
+  geometry: KerrGeometry,
+  frame: ObserverFrame,
+  orientation: "local" | "gyroscope",
+): Geodesic {
+  const orbit = createGeodesic(geometry, frame.velocity, 1);
+  if (orientation === "local") {
+    return orbit;
   }
-  if (path.bifurcation) {
-    if (
-      path.state.radial[1] === 0 ||
-      Math.sign(path.state.radial[1]) === Math.sign(end.radial[1])
-    ) {
-      return path.block;
-    }
-    const block = path.block;
-    if (block.kind !== "black-hole" && block.kind !== "white-hole") {
-      throw new RangeError("A zero-energy bifurcation joins two dynamical blocks.");
-    }
-    return {
-      kind: block.kind === "black-hole" ? "white-hole" : "black-hole",
-      universe:
-        block.universe +
-        (path.bifurcation.horizon === "outer" ? 0 : block.kind === "black-hole" ? 1 : -1),
-    };
-  }
-  const structure = horizons(path.space);
-  let crossings: { readonly radius: number; readonly horizon: "inner" | "outer" | "extremal" }[];
-  switch (structure.kind) {
-    case "none":
-      return path.block;
-    case "single":
-      crossings = [{ radius: structure.outer, horizon: "outer" }];
-      break;
-    case "extremal":
-      crossings = [{ radius: structure.radius, horizon: "extremal" }];
-      break;
-    case "pair":
-      crossings = [
-        { radius: structure.inner, horizon: "inner" },
-        { radius: structure.outer, horizon: "outer" },
-      ];
-      break;
-  }
-  const before = path.state.radial[0];
-  const after = end.radial[0];
-  const radialSign =
-    (after - before) * step * (path.radialChart === "inverse" ? -1 : 1) > 0 ? 1 : -1;
-  const coordinate = (radius: number) => (path.radialChart === "inverse" ? 1 / radius : radius);
-  crossings = crossings
-    .filter(({ radius, horizon }) => {
-      const at = coordinate(radius);
-      if (before === at) {
-        if (after === at) {
-          return false;
-        }
-        const outside = path.radialChart === "inverse" ? after < at : after > at;
-        const stationary = horizon === "inner" ? !outside : outside;
-        return stationary !== (path.block.kind === (horizon === "inner" ? "interior" : "exterior"));
-      }
-      return Math.sign(before - at) !== Math.sign(after - at);
-    })
-    .toSorted(
-      (left, right) =>
-        (coordinate(left.radius) - coordinate(right.radius)) * Math.sign(after - before),
-    );
-  let block: SpacetimeBlock = path.block;
-  for (const { radius, horizon } of crossings) {
-    const p =
-      path.constants.energy * (radius * radius + path.space.spin ** 2) -
-      path.space.spin * path.constants.angularMomentum;
-    const side = p >= 0 ? 1 : -1;
-    block =
-      horizon === "extremal"
-        ? crossExtremalHorizon(block, radialSign, side)
-        : crossHorizon(block, horizon, radialSign, side);
-  }
-  return block;
+  return {
+    ...orbit,
+    state: { ...orbit.state, triad: [frame.radial, frame.polar, frame.azimuthal] },
+  };
 }
 
 /** Rotate both angular vectors between a corotating patch and its regular null chart. */
@@ -217,10 +158,10 @@ export function regularOrbit(path: Geodesic): Geodesic | undefined {
 /** Enter the nearest regular bifurcation patch for the exact E=0, aL=0 family. */
 function conditionBifurcation(path: Geodesic): Geodesic | undefined {
   const { energy, angularMomentum } = path.constants;
-  if (energy !== 0 || path.space.spin * angularMomentum !== 0) {
+  if (energy !== 0 || (path.space.spin !== 0 && angularMomentum !== 0)) {
     return undefined;
   }
-  const structure = horizons(path.space);
+  const structure = path.space.roots;
   if (structure.kind !== "single" && structure.kind !== "pair") {
     return undefined;
   }
@@ -345,7 +286,7 @@ export function orbitDerivative(path: Geodesic, state: OrbitState): OrbitState |
     acceleration = m + quadratic * x + 3 * k * x * x + 2 * central * x * x * x;
     const profileDenominator = 1 + scaleSquared * x * x;
     const fr = amplitude / profileDenominator;
-    const delta = 1 - 2 * x + squared * x * x;
+    const delta = radialDelta(path.space.roots, x, true);
     acceleration -=
       x * (1 - 3 * x + 2 * squared * x * x) * fr -
       (amplitude * scaleSquared * x ** 3 * delta) / profileDenominator ** 2;
@@ -356,7 +297,7 @@ export function orbitDerivative(path: Geodesic, state: OrbitState): OrbitState |
     proper = m === 0 ? 0 : 1 / (x * x) + a * a * n[2] * n[2];
   } else {
     const denominator = e * x * x + constant - sign * velocity;
-    const delta = x * x - 2 * x + squared;
+    const delta = radialDelta(path.space.roots, x);
     if (denominator === 0 && delta === 0) {
       return undefined;
     }
@@ -374,7 +315,7 @@ export function orbitDerivative(path: Geodesic, state: OrbitState): OrbitState |
   }
   const rotation = a * (drag - e);
   const axial: Vec3 = [0, 0, 1];
-  return {
+  const rate: OrbitState = {
     radial: [velocity, acceleration, nullTime, proper],
     direction: linear(cross(state.angular, n), 1, cross(axial, n), rotation),
     angular: linear(
@@ -384,6 +325,34 @@ export function orbitDerivative(path: Geodesic, state: OrbitState): OrbitState |
       rotation,
     ),
   };
+  if (!state.triad) {
+    return rate;
+  }
+  const point = orbitPoint({ ...path, state });
+  const geometry = point && kerrGeometry(path.space, point);
+  if (!geometry) {
+    return undefined;
+  }
+  const tangent = cartesianRate(path, state, rate, geometry);
+  return { ...rate, triad: parallelRate(geometry, tangent, state.triad) };
+}
+
+function cartesianRate(
+  path: Geodesic,
+  state: OrbitState,
+  rate: OrbitState,
+  { point }: KerrGeometry,
+): FourVector {
+  const radial =
+    path.radialChart === "inverse" ? -rate.radial[0] * point.radius ** 2 : rate.radial[0];
+  const sign = chartSign(path.chart);
+  const spatial = linear(
+    linear(state.direction, radial, rate.direction, point.radius),
+    1,
+    cross([0, 0, 1], rate.direction),
+    sign * path.space.spin,
+  );
+  return [rate.radial[2] - sign * radial, ...spatial];
 }
 
 /** Reconstruct the physical Cartesian tangent at a finite regular point. */
@@ -398,23 +367,7 @@ export function orbitTangent(input: Geodesic): FourVector | undefined {
   if (!point || !geometry || !derivative) {
     return undefined;
   }
-  const radial =
-    path.radialChart === "inverse"
-      ? -path.state.radial[1] * point.radius * point.radius
-      : path.state.radial[1];
-  const sign = chartSign(path.chart);
-  const spatial = linear(
-    linear(path.state.direction, radial, derivative.direction, point.radius),
-    1,
-    cross([0, 0, 1], derivative.direction),
-    sign * path.space.spin,
-  );
-  return [
-    (derivative.radial[2] - sign * radial) / geometry.sigma,
-    spatial[0] / geometry.sigma,
-    spatial[1] / geometry.sigma,
-    spatial[2] / geometry.sigma,
-  ];
+  return scaleFour(cartesianRate(path, path.state, derivative, geometry), 1 / geometry.sigma);
 }
 
 /** Change regular spacetime charts in an overlap; this is not a horizon crossing. */
@@ -454,10 +407,19 @@ export function changeOrbitChart(path: Geodesic): Geodesic | undefined {
   }
   const sign = chartSign(path.chart);
   const angle = -2 * sign * primitives[0];
+  let state = rotateOrbitState(path.state, angle, path.state.radial[2] - 2 * sign * primitives[1]);
+  if (path.state.triad) {
+    const geometry = kerrGeometry(path.space, point);
+    const triad = geometry && changeTriadChart(geometry, path.state.triad, angle);
+    if (!triad) {
+      return undefined;
+    }
+    state = { ...state, triad };
+  }
   return {
     ...path,
     chart: path.chart === "ingoing" ? "outgoing" : "ingoing",
-    state: rotateOrbitState(path.state, angle, path.state.radial[2] - 2 * sign * primitives[1]),
+    state,
   };
 }
 
@@ -465,7 +427,8 @@ export function changeOrbitChart(path: Geodesic): Geodesic | undefined {
 export function conditionOrbit(path: Geodesic): Geodesic | undefined {
   const bifurcation = conditionBifurcation(path);
   if (bifurcation) {
-    return bifurcation;
+    // Only ordinary KS overlaps have a tangent map for the carried triad.
+    return path.state.triad ? undefined : bifurcation;
   }
   let current = path;
   const [x, velocity, time, proper] = current.state.radial;
@@ -482,250 +445,7 @@ export function conditionOrbit(path: Geodesic): Geodesic | undefined {
   const p =
     current.radialChart === "radius" ? e * (r * r + a * a) - a * l : e + a * (a * e - l) * r * r;
   const motion = current.radialChart === "radius" ? v : -v;
-  return chartSign(current.chart) * p * motion > 0 ? changeOrbitChart(current) : current;
-}
-
-/** Combine one RK stage in local buffers, avoiding intermediate vector records for every coefficient. */
-function weightedState(
-  base: OrbitState,
-  derivatives: readonly OrbitState[],
-  weights: readonly number[],
-  step: number,
-): OrbitState {
-  const radial: [number, number, number, number] = [...base.radial];
-  const direction: [number, number, number] = [...base.direction];
-  const angular: [number, number, number] = [...base.angular];
-  for (let i = 0; i < weights.length; i++) {
-    const weight = weights[i];
-    const derivative = derivatives[i];
-    if (weight === undefined || !derivative) {
-      throw new Error("Incomplete Runge–Kutta stage.");
-    }
-    if (weight === 0) {
-      continue;
-    }
-    const scale = step * weight;
-    for (const axis of [0, 1, 2] as const) {
-      radial[axis] += scale * derivative.radial[axis];
-      direction[axis] += scale * derivative.direction[axis];
-      angular[axis] += scale * derivative.angular[axis];
-    }
-    radial[3] += scale * derivative.radial[3];
-  }
-  return { radial, direction, angular };
-}
-
-/** Dormand–Prince 5(4) pair; coefficients define the numerical method, not physical tuning. */
-const stages = [
-  [1 / 5],
-  [3 / 40, 9 / 40],
-  [44 / 45, -56 / 15, 32 / 9],
-  [19372 / 6561, -25360 / 2187, 64448 / 6561, -212 / 729],
-  [9017 / 3168, -355 / 33, 46732 / 5247, 49 / 176, -5103 / 18656],
-  [35 / 384, 0, 500 / 1113, 125 / 192, -2187 / 6784, 11 / 84],
-] as const;
-const lowerOrder = [
-  5179 / 57600,
-  0,
-  7571 / 16695,
-  393 / 640,
-  -92097 / 339200,
-  187 / 2100,
-  1 / 40,
-] as const;
-
-/**
- * Take one Dormand–Prince 5(4) trial step without committing it to the atlas.
- *
- * @param step - Signed interval in the selected parameter; negative traces backward.
- * @param parameter - Mino time, or proper time for an already validated massive path.
- * @returns A trial state and scaled local error, or `undefined` for an
- * unevaluable stage or nonfinite comparison. Error is not a global trajectory bound.
- */
-export function orbitStep(
-  path: Geodesic,
-  step: number,
-  parameter: "mino" | "proper" = "mino",
-): { readonly state: OrbitState; readonly error: number } | undefined {
-  const evaluate = (state: OrbitState): OrbitState | undefined => {
-    const derivative = orbitDerivative(path, state);
-    if (!derivative || parameter === "mino") {
-      return derivative;
-    }
-    const rate = derivative.radial[3];
-    if (!(rate > 0)) {
-      return undefined;
-    }
-    return {
-      radial: combine(derivative.radial, 1 / rate, derivative.radial, 0),
-      direction: linear(derivative.direction, 1 / rate, derivative.direction, 0),
-      angular: linear(derivative.angular, 1 / rate, derivative.angular, 0),
-    };
-  };
-  const first = evaluate(path.state);
-  if (!first) {
-    return undefined;
-  }
-  const derivatives = [first];
-  let state = path.state;
-  for (const weights of stages) {
-    state = weightedState(path.state, derivatives, weights, step);
-    const derivative = evaluate(state);
-    if (!derivative) {
-      return undefined;
-    }
-    derivatives.push(derivative);
-  }
-  const comparison = weightedState(path.state, derivatives, lowerOrder, step);
-  let error = 0;
-  for (const key of ["radial", "direction", "angular"] as const) {
-    for (const [i, value] of state[key].entries()) {
-      const other = comparison[key][i];
-      if (other === undefined || !Number.isFinite(value + other)) {
-        return undefined;
-      }
-      error = Math.max(
-        error,
-        Math.abs(value - other) / (key === "direction" ? 1 : 1 + Math.abs(value)),
-      );
-    }
-  }
-  return { state, error };
-}
-
-/**
- * Advance a finite signed interval with adaptive steps and ordered radial events.
- *
- * @remarks
- * `options.tolerance` bounds the embedded local estimate; `maxSteps` counts
- * attempts, including rejected steps. Turn and endpoint searches reintegrate
- * partial steps. The input is not mutated and unfinished work is not capture.
- *
- * @param duration - Signed Mino interval, or proper time in M for a massive path.
- * @returns The terminal classification, retained path, and signed elapsed parameter.
- * Only `complete` means the requested interval finished. Proper-time stepping
- * requires a massive path.
- */
-export function advanceGeodesic(
-  initial: Geodesic,
-  duration: number,
-  options: {
-    readonly tolerance?: number;
-    readonly maxSteps?: number;
-    readonly parameter?: "mino" | "proper";
-  } = {},
-): {
-  readonly kind: "complete" | "unresolved" | "infinity" | "singularity";
-  readonly path: Geodesic;
-  readonly elapsed: number;
-} {
-  const { tolerance = 1e-10, maxSteps = 10000, parameter = "mino" } = options;
-  let path = initial;
-  let elapsed = 0;
-  const direction = Math.sign(duration);
-  let step =
-    direction * Math.min(Math.abs(duration), 0.01 / Math.max(1, Math.hypot(...path.state.angular)));
-  for (let attempt = 0; attempt < maxSteps && direction * (duration - elapsed) > 0; attempt++) {
-    const conditioned = conditionOrbit(path);
-    if (!conditioned) {
-      break;
-    }
-    path = conditioned;
-    step = direction * Math.min(Math.abs(step), Math.abs(duration - elapsed));
-    if (elapsed + step === elapsed) {
-      break;
-    }
-    let trial = orbitStep(path, step, parameter);
-    if (
-      trial &&
-      trial.error <= tolerance &&
-      path.state.radial[1] !== 0 &&
-      Math.sign(path.state.radial[1]) !== Math.sign(trial.state.radial[1])
-    ) {
-      // End just after the bracketed turn so subsequent boundary searches see one radial leg.
-      let left = 0;
-      let right = 1;
-      for (let iteration = 0; iteration < 60; iteration++) {
-        const middle = (left + right) / 2;
-        if (middle === left || middle === right) {
-          break;
-        }
-        const candidate = orbitStep(path, step * middle, parameter);
-        if (!candidate) {
-          return { kind: "unresolved", path, elapsed };
-        }
-        if (Math.sign(path.state.radial[1]) === Math.sign(candidate.state.radial[1])) {
-          left = middle;
-        } else {
-          right = middle;
-          trial = candidate;
-        }
-      }
-      step *= right;
-    }
-    if (trial && trial.error <= tolerance) {
-      const boundary =
-        path.radialChart === "inverse"
-          ? "infinity"
-          : path.space.spin === 0 ||
-              (path.state.direction[2] === 0 &&
-                path.state.angular[0] === 0 &&
-                path.state.angular[1] === 0)
-            ? "singularity"
-            : undefined;
-      if (boundary && path.state.radial[0] * trial.state.radial[0] <= 0) {
-        // Infinity is a conformal endpoint, not an overlap with the negative-r sheet.
-        let left = 0;
-        let right = step;
-        let endpoint = trial.state;
-        for (let iteration = 0; iteration < 60; iteration++) {
-          const middle = (left + right) / 2;
-          if (middle === left || middle === right) {
-            break;
-          }
-          const candidate = orbitStep(path, middle, parameter);
-          if (!candidate) {
-            return { kind: "unresolved", path, elapsed };
-          }
-          if (path.state.radial[0] * candidate.state.radial[0] > 0) {
-            left = middle;
-          } else {
-            right = middle;
-            endpoint = candidate.state;
-          }
-        }
-        return {
-          kind: boundary,
-          path: {
-            ...path,
-            block: continuationBlock(path, endpoint, right),
-            state: {
-              ...endpoint,
-              radial: [0, endpoint.radial[1], endpoint.radial[2], endpoint.radial[3]],
-            },
-          },
-          elapsed: elapsed + right,
-        };
-      }
-      const bifurcationTurn =
-        path.bifurcation &&
-        path.state.radial[1] !== 0 &&
-        Math.sign(path.state.radial[1]) !== Math.sign(trial.state.radial[1]);
-      path = { ...path, block: continuationBlock(path, trial.state, step), state: trial.state };
-      if (bifurcationTurn) {
-        const changed = changeOrbitChart(path);
-        if (!changed) {
-          return { kind: "unresolved", path, elapsed };
-        }
-        path = changed;
-      }
-      elapsed += step;
-    }
-    step *= trial
-      ? trial.error === 0
-        ? 2
-        : Math.min(2, Math.max(0.1, 0.9 * (tolerance / trial.error) ** 0.2))
-      : 0.25;
-  }
-  return { kind: elapsed === duration ? "complete" : "unresolved", path, elapsed };
+  return chartSign(current.chart) * Math.sign(p) * Math.sign(motion) > 0
+    ? changeOrbitChart(current)
+    : current;
 }

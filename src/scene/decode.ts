@@ -13,6 +13,12 @@ export const record = (value: unknown): value is Record<string, unknown> =>
 export const finite = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
 
+/** Positive, finite and still nonzero if a GPU flushes subnormal values. */
+export function positiveNormalF32(value: number): boolean {
+  const rounded = Math.fround(value);
+  return rounded >= 2 ** -126 && Number.isFinite(rounded);
+}
+
 /** Closed finite control range. Use explicit strict comparisons for physical open boundaries. */
 export const between = (value: unknown, minimum: number, maximum: number): value is number =>
   finite(value) && value >= minimum && value <= maximum;

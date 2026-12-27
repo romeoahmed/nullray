@@ -1,72 +1,19 @@
 import { sampleCounts } from "../../gpu/imaging/sampling.ts";
 import { createRenderer } from "../../gpu/renderer.ts";
 import type { Renderer } from "../../gpu/renderer.ts";
-import type { SourceAppearance } from "../../scene/appearance.ts";
-import { createAppearance } from "../../scene/appearance.ts";
-import { presentationOf } from "../../scene/presentation.ts";
-import type { Scene } from "../../scene/scene.ts";
-import { createScene } from "../../scene/scene.ts";
-import { initialSession } from "../../scene/session.ts";
 import type { RenderEvent, RenderRequest } from "../protocol.ts";
+import { renderIntent } from "./intent.ts";
+import type { RenderIntent } from "./intent.ts";
 import { initialPixelBudget, resolutionScale, nextPixelBudget } from "./resolution.ts";
-
-/** Diagnostics retain categorical samples; ordinary paused images settle automatically. */
-const samplingMode = (
-  motion: RenderIntent["motion"],
-  view: RenderIntent["presentation"]["diagnostic"],
-) =>
-  motion === "refining"
-    ? "photograph"
-    : motion === "paused" && view === "image"
-      ? "settle"
-      : "live";
 
 const port = self as DedicatedWorkerGlobalScope;
 let phase: "idle" | "starting" | "ready" | "failed" | "disposed" = "idle";
 let renderer: Renderer | undefined;
 let canvas: OffscreenCanvas | undefined;
-type RenderIntent = Extract<RenderRequest, { type: "update" }> & {
-  readonly scene: Scene;
-  readonly appearance: SourceAppearance;
-};
-
-let intent: RenderIntent = {
-  type: "update",
-  scene: initialSession.view.scene,
-  appearance: initialSession.view.appearance,
-  presentation: presentationOf(initialSession.view),
-  motion: "paused",
-  resolution: initialSession.resolution,
-  hdr: false,
-  visible: true,
-  width: 0,
-  height: 0,
-  revision: 0,
-};
-/** Failure, retry and disposal each start a new generation; older attempts discard their result. */
-let generation = 0;
+let intent: RenderIntent | undefined;
+/** Each attempt owns the canvas until its renderer is released. */
+let attempt: AbortController | undefined;
 let initializing = Promise.resolve();
-
-/** Prepare source inputs on the worker and commit one complete rendering intent. */
-function prepareIntent(
-  current: RenderIntent,
-  request: Extract<RenderRequest, { type: "update" }>,
-): RenderIntent {
-  const nextScene = request.scene
-    ? createScene(request.scene, current.scene)
-    : ({ ok: true, value: current.scene } as const);
-  const nextAppearance = request.appearance
-    ? createAppearance(request.appearance)
-    : ({ ok: true, value: current.appearance } as const);
-  if (!nextScene.ok) {
-    throw new Error(nextScene.error);
-  }
-  if (!nextAppearance.ok) {
-    throw new Error(nextAppearance.error);
-  }
-  return { ...request, scene: nextScene.value, appearance: nextAppearance.value };
-}
-
 let completedRevision = -1;
 let samples = 0;
 let pixelBudget = initialPixelBudget;
@@ -74,8 +21,8 @@ let liveFrames = 0;
 let liveMilliseconds = 0;
 let time = 0;
 let previousTick: number | undefined;
-let scheduled = 0;
-let pending = false;
+let pending: Promise<void> | undefined;
+let exportRequested = false;
 let requestedInspection: Extract<RenderRequest, { type: "inspect" }> | undefined;
 
 const emit = (event: RenderEvent) => port.postMessage(event);
@@ -86,165 +33,169 @@ function fail(error: unknown) {
     return;
   }
   phase = "failed";
-  generation++;
+  attempt?.abort();
   const old = renderer;
   renderer = undefined;
   old?.dispose();
-  cancelAnimationFrame(scheduled);
-  scheduled = 0;
+  requestedInspection = undefined;
+  exportRequested = false;
   emit({ type: "error", message: message(error) });
 }
 
+/** Only one submission, inspection or export may hold borrowed GPU resources. */
+function submit(task: Promise<void>) {
+  pending = task.finally(() => {
+    pending = undefined;
+    schedule();
+  });
+}
+
+/** Playback is paced by the client. Accumulation can advance after each
+ * completed submission, including tiles that are not yet presentable. */
 function schedule() {
-  const { revision, motion, visible, width, height } = intent;
-  if (phase !== "ready" || pending || scheduled || !visible || !width || !height) {
+  if (phase !== "ready" || pending || !renderer || !canvas || !intent?.visible) {
     return;
   }
-  if (
-    revision !== completedRevision ||
-    requestedInspection?.revision === revision ||
-    motion === "playing" ||
-    samples < sampleCounts[samplingMode(motion, intent.presentation.diagnostic)]
+  if (exportRequested) {
+    exportRequested = false;
+    submit(exportPhoto(renderer, intent.revision));
+  } else if (
+    intent.revision !== completedRevision ||
+    requestedInspection ||
+    samples < sampleCounts[intent.sampling]
   ) {
-    scheduled = requestAnimationFrame((now) => {
-      void draw(now);
-    });
+    submit(draw(renderer, canvas, intent));
   }
 }
 
-/** Keep at most one frame completion pending; incoming controls may replace the next intent. */
-async function draw(now: number) {
-  const {
-    scene,
-    appearance,
-    presentation,
-    motion,
-    resolution,
-    hdr,
-    visible,
-    width,
-    height,
-    revision,
-  } = intent;
-  scheduled = 0;
-  const submitted = renderer;
-  if (!submitted || phase !== "ready" || pending || !visible || !width || !height) {
-    return;
-  }
-  pending = true;
-  const submittedRevision = revision;
-  const sampling = samplingMode(motion, presentation.diagnostic);
-  const stale = () =>
-    renderer !== submitted || intent.revision !== submittedRevision || phase !== "ready";
-  if (motion === "playing" && previousTick !== undefined) {
-    time += Math.min(0.25, (now - previousTick) / 1000) * 10;
-  }
-  previousTick = now;
-  const submittedTime = time;
-  const inspect =
-    requestedInspection?.revision === submittedRevision ? requestedInspection : undefined;
-  if (inspect) {
-    requestedInspection = undefined;
-  }
+/** Snapshot the latest accepted intent. Controls arriving during a draw replace the next frame. */
+async function draw(submitted: Renderer, surface: OffscreenCanvas, frame: RenderIntent) {
+  const { scene, appearance, presentation, resolution, hdr, width, height, revision, sampling } =
+    frame;
+  const stale = () => renderer !== submitted || intent !== frame || phase !== "ready";
   try {
-    submitted.resize(width, height);
-    const started = performance.now();
-    const count = submitted.render(scene, {
-      appearance,
-      presentation,
-      resolutionScale: resolutionScale(
-        resolution,
-        motion === "playing",
-        width,
-        height,
-        pixelBudget,
-      ),
-      hdr,
-      time: submittedTime,
-      sampling,
-    });
-    await submitted.finished();
+    await submitted.prepare(scene, presentation.diagnostic);
     if (stale()) {
       return;
     }
-    if (motion === "playing" && resolution === "auto") {
-      liveMilliseconds += performance.now() - started;
+    const now = performance.now();
+    if (frame.animated && previousTick !== undefined) {
+      time += Math.min(0.25, (now - previousTick) / 1000) * 10;
+    }
+    previousTick = frame.animated ? now : undefined;
+    const epoch = time;
+    const count = submitted.render(scene, {
+      width,
+      height,
+      appearance,
+      presentation,
+      resolutionScale: resolutionScale(resolution, frame.animated, width, height, pixelBudget),
+      hdr,
+      time: epoch,
+      sampling,
+    });
+    await submitted.finished();
+    // Continuous dragging can supersede every frame. Retain its GPU cost
+    // only while Auto is playing on the same raster, never its stale output.
+    if (
+      renderer === submitted &&
+      frame.animated &&
+      resolution === "auto" &&
+      intent?.animated &&
+      intent.resolution === "auto" &&
+      intent.visible &&
+      intent.width === width &&
+      intent.height === height
+    ) {
+      liveMilliseconds += performance.now() - now;
       liveFrames++;
       if (liveFrames === 8) {
         pixelBudget = nextPixelBudget(
           pixelBudget,
-          (canvas?.width ?? 0) * (canvas?.height ?? 0),
+          surface.width * surface.height,
           liveMilliseconds / liveFrames,
         );
         liveFrames = 0;
         liveMilliseconds = 0;
       }
-    } else {
-      liveFrames = 0;
-      liveMilliseconds = 0;
     }
+    if (stale()) {
+      return;
+    }
+    // An inspection needs only the current optical uniforms, even if the
+    // image is still accumulating the first sample across multiple tiles.
+    const inspect = requestedInspection;
     if (inspect) {
+      requestedInspection = undefined;
+      const { selection, point } = inspect;
       try {
-        const path = await submitted.inspect(inspect.point);
+        const path = await submitted.inspect(point);
         if (!stale()) {
-          emit({ type: "ray-path", revision: submittedRevision, path });
+          emit({ type: "ray-path", revision, selection, point, time: epoch, path });
         }
       } catch (error) {
-        if (renderer === submitted && phase === "ready") {
-          emit({ type: "inspect-error", revision: submittedRevision, message: message(error) });
+        if (!stale()) {
+          emit({ type: "inspect-error", revision, selection, message: message(error) });
         }
       }
-      if (stale()) {
-        return;
-      }
     }
-    const coverage = count === 64 ? await submitted.coverage() : undefined;
+    if (stale()) {
+      return;
+    }
+    if (typeof count !== "number") {
+      if (sampling === "photograph") {
+        emit({ type: "progress", revision, fraction: count.fraction });
+      }
+      return;
+    }
+    const coverage = count === sampleCounts.photograph ? await submitted.coverage() : undefined;
     if (stale()) {
       return;
     }
     samples = count;
-    completedRevision = submittedRevision;
+    completedRevision = revision;
     emit({
       type: "frame",
-      revision: submittedRevision,
-      time: submittedTime,
-      samples: count,
+      revision,
+      time: epoch,
+      samples,
+      animated: frame.animated,
       targetSamples: sampleCounts[sampling],
-      width: canvas?.width ?? 0,
-      height: canvas?.height ?? 0,
+      width: surface.width,
+      height: surface.height,
       ...(coverage ? { coverage } : {}),
     });
   } catch (error) {
-    if (renderer === submitted) {
+    if (!stale()) {
       fail(error);
     }
-  } finally {
-    pending = false;
-    schedule();
   }
 }
 
-function initialize() {
-  if (!canvas || phase === "starting" || phase === "disposed") {
-    return;
-  }
+function initialize(surface: OffscreenCanvas) {
   phase = "starting";
-  const surface = canvas;
-  const attempt = ++generation;
+  attempt = new AbortController();
+  const { signal } = attempt;
+  const report = (error: unknown) => {
+    if (!signal.aborted) {
+      fail(error);
+    }
+  };
   emit({ type: "starting" });
-  // Attempts run one after another: a superseded attempt must release the canvas
-  // context before the next one configures a new device on it.
+  // WebGPU initialization cannot be interrupted. Finish releasing the previous
+  // attempt before handing the same canvas to a retry.
   initializing = initializing.then(async () => {
-    if (attempt !== generation) {
+    if (signal.aborted) {
       return;
     }
     try {
-      const value = await createRenderer(surface);
-      if (attempt !== generation) {
+      const value = await createRenderer(surface, signal, report);
+      if (signal.aborted) {
         value.dispose();
         return;
       }
       renderer = value;
+      emit({ type: "device", profile: value.profile });
       phase = "ready";
       samples = 0;
       pixelBudget = initialPixelBudget;
@@ -252,43 +203,37 @@ function initialize() {
       liveMilliseconds = 0;
       completedRevision = -1;
       previousTick = undefined;
-      void value.failure.then((error) => {
-        if (renderer === value) {
-          fail(error);
-        }
-        return undefined;
-      });
       schedule();
     } catch (error) {
-      if (attempt === generation) {
-        fail(error);
-      }
+      report(error);
     }
     return undefined;
   });
 }
 
-async function exportPhoto(requestedRevision: number) {
-  const submitted = renderer;
+async function exportPhoto(submitted: Renderer, revision: number) {
+  const current = () =>
+    phase === "ready" && renderer === submitted && intent?.revision === revision;
   try {
-    if (
-      !submitted ||
-      pending ||
-      samples !== 64 ||
-      requestedRevision !== completedRevision ||
-      intent.revision !== completedRevision
-    ) {
-      throw new Error("Wait for the current photograph to finish before saving it.");
-    }
     const blob = await submitted.exportPNG();
-    if (phase !== "disposed" && renderer === submitted && intent.revision === requestedRevision) {
-      emit({ type: "exported", revision: requestedRevision, blob });
+    if (current()) {
+      emit({ type: "exported", revision, blob });
     }
   } catch (error) {
-    if (phase !== "disposed") {
-      emit({ type: "export-error", revision: requestedRevision, message: message(error) });
+    if (current()) {
+      emit({ type: "export-error", revision, message: message(error) });
     }
   }
+}
+
+async function dispose() {
+  phase = "disposed";
+  attempt?.abort();
+  await Promise.all([initializing, pending]);
+  renderer?.dispose();
+  renderer = undefined;
+  emit({ type: "disposed" });
+  port.close();
 }
 
 port.addEventListener("message", ({ data }: MessageEvent<RenderRequest>) => {
@@ -298,21 +243,23 @@ port.addEventListener("message", ({ data }: MessageEvent<RenderRequest>) => {
   try {
     switch (data.type) {
       case "initialize":
-        canvas = data.canvas;
-        initialize();
+        if (phase === "idle") {
+          canvas = data.canvas;
+          initialize(canvas);
+        }
         break;
       case "update": {
-        const next = prepareIntent(intent, data);
+        const next = renderIntent(intent, data);
         if (next.time !== undefined) {
           time = next.time;
           previousTick = undefined;
         }
-        if (intent.motion !== next.motion || intent.visible !== next.visible) {
+        if (intent?.animated !== next.animated || intent.visible !== next.visible) {
           previousTick = undefined;
         }
         if (
-          intent.resolution !== next.resolution ||
-          intent.motion !== next.motion ||
+          intent?.resolution !== next.resolution ||
+          intent.animated !== next.animated ||
           intent.visible !== next.visible ||
           intent.width !== next.width ||
           intent.height !== next.height
@@ -320,38 +267,56 @@ port.addEventListener("message", ({ data }: MessageEvent<RenderRequest>) => {
           liveFrames = 0;
           liveMilliseconds = 0;
         }
-        intent = next;
-        if (requestedInspection?.revision !== intent.revision) {
-          requestedInspection = undefined;
+        // Compilation borrows no frame resources. A new view can start its
+        // program while a superseded draw is still waiting for its own.
+        if (pending && renderer && next.visible) {
+          void Promise.allSettled([renderer.prepare(next.scene, next.presentation.diagnostic)]);
         }
+        intent = next;
+        requestedInspection = undefined;
+        exportRequested = false;
         schedule();
         break;
       }
+      case "tick":
+        if (intent?.animated && intent.revision === data.revision) {
+          completedRevision = -1;
+          schedule();
+        }
+        break;
       case "retry":
-        if (phase === "failed") {
-          initialize();
+        if (phase === "failed" && canvas) {
+          initialize(canvas);
         }
         break;
       case "export":
-        void exportPhoto(data.revision);
+        if (
+          renderer &&
+          samples === sampleCounts.photograph &&
+          data.revision === completedRevision &&
+          intent?.revision === completedRevision
+        ) {
+          // A concurrent inspection still borrows the image. Serve this request
+          // once it completes, unless an update supersedes the photograph.
+          exportRequested = true;
+          schedule();
+        } else {
+          emit({
+            type: "export-error",
+            revision: data.revision,
+            message: "Wait for the current photograph to finish before saving it.",
+          });
+        }
         break;
       case "inspect":
-        if (data.revision === intent.revision) {
+        if (data.revision === intent?.revision) {
           requestedInspection = data;
           schedule();
         }
         break;
-      case "dispose": {
-        phase = "disposed";
-        generation++;
-        cancelAnimationFrame(scheduled);
-        const old = renderer;
-        renderer = undefined;
-        old?.dispose();
-        emit({ type: "disposed" });
-        port.close();
+      case "dispose":
+        void dispose();
         break;
-      }
     }
   } catch (error) {
     fail(error);

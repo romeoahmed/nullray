@@ -1,10 +1,9 @@
-import { decodeBookmarks } from "../scene/bookmarks.ts";
+import { bookmarkLimits, decodeBookmarks, encodeBookmarks } from "../scene/bookmarks.ts";
 import type { Bookmark } from "../scene/bookmarks.ts";
-import { encodeView } from "../scene/view.ts";
 import type { SavedView } from "../scene/view.ts";
 import { element } from "./elements.ts";
+
 const storageKey = "nullray.views.v1";
-const read = () => decodeBookmarks(localStorage.getItem(storageKey));
 
 /**
  * Bind the browser-local view library under the caller's abort signal.
@@ -14,22 +13,35 @@ const read = () => decodeBookmarks(localStorage.getItem(storageKey));
  * corrupt contents are not silently replaced with an empty library.
  *
  * @param snapshot - Supplies an accepted view for serialization; this adapter trusts it.
- * @param restore - Applies a fragment after the stored collection passes decoding.
+ * @param restore - Applies a prepared view after the stored collection passes decoding.
  */
-export function bindViews(
+export function bindBookmarks(
   root: HTMLElement,
   snapshot: () => SavedView,
-  restore: (fragment: string) => void,
+  restore: (view: SavedView) => void,
   signal: AbortSignal,
 ): void {
+  // Compare the stored string before each mutation. A different tab can
+  // change it before the storage event arrives. Reuse unchanged preparation.
+  let serialized: string | null = null;
+  let accepted: readonly Bookmark[] = [];
+  function read() {
+    const stored = localStorage.getItem(storageKey);
+    if (stored !== serialized) {
+      accepted = decodeBookmarks(stored);
+      serialized = stored;
+    }
+    return accepted;
+  }
   const name = element(root, "#saved-name", HTMLInputElement);
   const list = element(root, "#saved-views", HTMLSelectElement);
-  const save = element(root, "#save-view", HTMLButtonElement);
+  const form = element(root, "#bookmarks", HTMLFormElement);
   const load = element(root, "#load-view", HTMLButtonElement);
   const remove = element(root, "#delete-view", HTMLButtonElement);
   const undo = element(root, "#undo-view", HTMLButtonElement);
   const status = element(root, "#saved-status", HTMLElement);
   let removed: Bookmark | undefined;
+  name.maxLength = bookmarkLimits.nameLength;
   undo.hidden = true;
   status.textContent = "";
   function render(entries: readonly Bookmark[], selected?: string) {
@@ -41,7 +53,10 @@ export function bindViews(
     list.disabled = load.disabled = remove.disabled = entries.length === 0;
   }
   function commit(entries: readonly Bookmark[], selected?: string) {
-    localStorage.setItem(storageKey, JSON.stringify(entries));
+    const value = encodeBookmarks(entries);
+    localStorage.setItem(storageKey, value);
+    accepted = entries;
+    serialized = value;
     render(entries, selected);
   }
   function act(action: () => void) {
@@ -53,29 +68,26 @@ export function bindViews(
     }
   }
   const options = { signal };
-  save.addEventListener(
-    "click",
-    () =>
+  form.addEventListener(
+    "submit",
+    (event) => {
+      event.preventDefault();
       act(() => {
         const title = name.value.trim();
-        const current = snapshot();
-        if (!title || title.length > 80) {
-          status.textContent = "Enter a name of 1–80 characters.";
-          return;
-        }
         const entries = read();
         if (entries.some((entry) => entry.name === title)) {
           status.textContent = "That name is already saved. Choose another name.";
           return;
         }
-        if (entries.length >= 100) {
+        if (entries.length >= bookmarkLimits.count) {
           status.textContent = "The library is full. Delete a view before saving another.";
           return;
         }
-        commit([...entries, { name: title, fragment: encodeView(current) }], title);
-        status.textContent = `Saved “${title}” on this browser.`;
+        commit([...entries, { name: title, view: snapshot() }], title);
+        status.textContent = `Saved “${title}” in this browser.`;
         name.value = "";
-      }),
+      });
+    },
     options,
   );
   load.addEventListener(
@@ -85,7 +97,7 @@ export function bindViews(
         const entries = read();
         const entry = entries.find((item) => item.name === list.value);
         if (entry) {
-          restore(entry.fragment);
+          restore(entry.view);
           status.textContent = `Opened “${entry.name}”.`;
         } else {
           render(entries);
@@ -119,7 +131,10 @@ export function bindViews(
           return;
         }
         const entries = read();
-        if (entries.length >= 100 || entries.some((entry) => entry.name === removed?.name)) {
+        if (
+          entries.length >= bookmarkLimits.count ||
+          entries.some((entry) => entry.name === removed?.name)
+        ) {
           status.textContent = "Cannot restore this name into the current library.";
           return;
         }

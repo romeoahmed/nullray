@@ -1,4 +1,4 @@
-import { compileShader } from "../device.ts";
+import { compileShader, submitAndReadBuffer } from "../device.ts";
 import source from "../wgsl/passes/coverage.wgsl?raw";
 
 /** Image-wide missing weights; affected pixels and missing samples measure different quantities. */
@@ -6,8 +6,27 @@ export interface Coverage {
   readonly pixels: number;
   readonly samplesPerPixel: number;
   readonly unresolvedPixels: number;
-  /** Sum of missing sample weights, in multiples of 1/16. */
+  /** Number of unresolved direct rays over the completed detector. */
   readonly unresolvedSamples: number;
+  readonly extendedPixels: number;
+  /** Samples above the native f16 range. Their shared exponent is recovered in f32. */
+  readonly extendedSamples: number;
+}
+
+/** One four-lane count per workgroup, in the order written by coverage.wgsl. */
+function totals(bytes: ArrayBuffer) {
+  const counts = new Uint32Array(bytes);
+  let unresolvedPixels = 0;
+  let unresolvedSamples = 0;
+  let extendedPixels = 0;
+  let extendedSamples = 0;
+  for (let index = 0; index < counts.length; index += 4) {
+    unresolvedPixels += counts[index] ?? 0;
+    unresolvedSamples += counts[index + 1] ?? 0;
+    extendedPixels += counts[index + 2] ?? 0;
+    extendedSamples += counts[index + 3] ?? 0;
+  }
+  return { unresolvedPixels, unresolvedSamples, extendedPixels, extendedSamples };
 }
 
 /**
@@ -26,21 +45,20 @@ export async function createCoverageReader(device: GPUDevice) {
   const pipeline = await device.createComputePipelineAsync({ layout: "auto", compute: { module } });
   return async (history: GPUTexture, samplesPerPixel: number): Promise<Coverage> => {
     using owned = new DisposableStack();
-    const buffer = (size: number, usage: GPUBufferUsageFlags) =>
-      owned.adopt(device.createBuffer({ size, usage }), (value) => value.destroy());
     const columns = Math.ceil(history.width / 16);
     const rows = Math.ceil(history.height / 16);
-    const bytes = columns * rows * 8;
-    const output = buffer(bytes, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);
-    const staging = buffer(bytes, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST);
-    const uniform = buffer(16, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
-    device.queue.writeBuffer(uniform, 0, new Uint32Array([samplesPerPixel, 0, 0, 0]));
+    const output = owned.adopt(
+      device.createBuffer({
+        size: columns * rows * 16,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+      }),
+      (buffer) => buffer.destroy(),
+    );
     const bindings = device.createBindGroup({
       layout: pipeline.getBindGroupLayout(0),
       entries: [
         { binding: 0, resource: history.createView() },
-        { binding: 1, resource: { buffer: uniform } },
-        { binding: 2, resource: { buffer: output } },
+        { binding: 1, resource: { buffer: output } },
       ],
     });
     const encoder = device.createCommandEncoder();
@@ -49,22 +67,11 @@ export async function createCoverageReader(device: GPUDevice) {
     pass.setBindGroup(0, bindings);
     pass.dispatchWorkgroups(columns, rows);
     pass.end();
-    encoder.copyBufferToBuffer(output, 0, staging, 0, bytes);
-    device.queue.submit([encoder.finish()]);
-    await staging.mapAsync(GPUMapMode.READ);
-    const counts = new Uint32Array(staging.getMappedRange());
-    let unresolvedPixels = 0;
-    let unresolvedSamples = 0;
-    for (let index = 0; index < counts.length; index += 2) {
-      unresolvedPixels += counts[index] ?? 0;
-      unresolvedSamples += counts[index + 1] ?? 0;
-    }
-    staging.unmap();
+    const counts = await submitAndReadBuffer(device, encoder, output, totals);
     return {
       pixels: history.width * history.height,
       samplesPerPixel,
-      unresolvedPixels,
-      unresolvedSamples: unresolvedSamples / 16,
+      ...counts,
     };
   };
 }

@@ -1,29 +1,10 @@
-/** Periodic scalar lattice; bytes are normalized to [-1, 1] when sampled. */
-export interface NoiseVolume {
-  readonly size: number;
-  readonly data: Uint8Array<ArrayBuffer>;
-}
+import { latticeByte, latticeSize } from "../../src/physics/lattice.ts";
 
 const fade = (t: number) => t * t * t * (t * (6 * t - 15) + 10);
 
-/** Fresh deterministic source data, independent of clocks and rendering state. */
-export function createNoiseVolume(): NoiseVolume {
-  const size = 64;
-  const data = new Uint8Array(size ** 3);
-  for (let index = 0; index < data.length; index++) {
-    let value = Math.imul(index ^ 0x6a09e667, 0x9e3779b1);
-    value ^= value >>> 16;
-    value = Math.imul(value, 0x85ebca6b);
-    value ^= value >>> 13;
-    value = Math.imul(value, 0xc2b2ae35);
-    data[index] = (value ^ (value >>> 16)) >>> 24;
-  }
-  return { size, data };
-}
-
-/** Evaluate the ideal quintic lattice interpolant in binary64; the borrowed byte grid is unchanged. */
-export function sampleNoise(volume: NoiseVolume, x: number, y: number, z: number): number {
-  const { size, data } = volume;
+/** Ideal quintic lattice interpolant in binary64, before hardware filtering and coordinate rounding. */
+export function sampleNoise(x: number, y: number, z: number): number {
+  const size = latticeSize;
   const ix = Math.floor(x),
     iy = Math.floor(y),
     iz = Math.floor(z);
@@ -38,9 +19,51 @@ export function sampleNoise(volume: NoiseVolume, x: number, y: number, z: number
           (((iz + dz) & (size - 1)) * size + ((iy + dy) & (size - 1))) * size +
           ((ix + dx) & (size - 1));
         const weight = (dx === 0 ? 1 - u : u) * (dy === 0 ? 1 - v : v) * (dz === 0 ? 1 - w : w);
-        sum += ((data[index] ?? 128) / 127.5 - 1) * weight;
+        sum += (latticeByte(index) / 127.5 - 1) * weight;
       }
     }
   }
   return sum;
+}
+
+/**
+ * Unfiltered disk at unit structure on a radial equatorial ray, with a 6 M
+ * Schwarzschild inner edge. Ingoing null time and longitude are constant
+ * along this characteristic. Evaluate every octave in binary64.
+ */
+export function equatorialCloud(azimuth: number, time: number) {
+  const life = 4 * Math.PI * 6 ** 1.5;
+  const age = time / life;
+  const first = Math.floor(age);
+  const fraction = age - first;
+  const blend = fraction * fraction * (3 - 2 * fraction);
+
+  function cohort(r: number, index: number) {
+    const angle = azimuth + 6 * Math.sqrt(6 / r) - (time - life * index) / r ** 1.5;
+    const radius = 4 + 7 * Math.log(r / 6);
+    const x = radius * Math.cos(angle);
+    const y = radius * Math.sin(angle);
+    const offset = 17 * index;
+    const coarse = sampleNoise(0.18 * x, 0.18 * y, offset / 4);
+    let fine = 0;
+    for (let octave = 0; octave < 6; octave++) {
+      const scale = 2 ** octave;
+      const noise = sampleNoise(scale * x, scale * y, scale * (offset + 0.6 * coarse));
+      fine += 0.5 * 0.65 ** octave * noise;
+    }
+    return { coarse, fine };
+  }
+
+  return (r: number) => {
+    const a = cohort(r, first);
+    const b = cohort(r, first + 1);
+    const coarse = (1 - blend) * a.coarse + blend * b.coarse;
+    const fine = (1 - blend) * a.fine + blend * b.fine;
+    const thickness = 1 + 0.4 * coarse;
+    const height = (0.6 * coarse) / thickness;
+    return {
+      opacity: Math.exp(3 * (coarse + fine) - height ** 2 / 2) / thickness,
+      temperature: Math.exp(0.18 * coarse + 0.72 * fine),
+    };
+  };
 }
