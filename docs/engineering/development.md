@@ -26,6 +26,8 @@ Use Node.js 26+ and pnpm. Keep the checked-in lockfile. The [package scripts](..
 
 Install a missing browser with `pnpm exec playwright install chromium`. The GPU and UI projects use Vitest's [Playwright provider](https://vitest.dev/config/browser/playwright). The visual project drives Chromium from Node to check real downloads. It runs at 960 × 600 by default. See [image acceptance](../validation/methods.md#image-and-interface-acceptance) for the 4K workflow. Choose checks from the [validation matrix](../validation/methods.md#checks-by-change-type).
 
+The [CI workflow](../../.github/workflows/ci.yml) checks formatting, builds the site and runs `pnpm test:cpu` on Ubuntu. Successful builds on `main` deploy to GitHub Pages at `/nullray/`. Run `pnpm test` locally for GPU, UI and visual coverage.
+
 ## Configuration
 
 [Vite](../../vite.config.ts) uses [`esnext` output](https://vite.dev/config/build-options#build-target) so explicit resource management can ship as native syntax. Keep the module worker constructor in the form `new Worker(new URL("./worker/main.ts", import.meta.url), { type: "module" })` for Vite's worker graph. Import WGSL with `?raw`.
