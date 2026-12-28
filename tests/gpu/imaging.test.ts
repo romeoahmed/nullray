@@ -77,6 +77,9 @@ test("stellar footprints preserve smooth lensing and exclude neighboring image b
   }
 });
 
+const p3Luminance = (red: number, green: number, blue: number) =>
+  0.22897456 * red + 0.69173852 * green + 0.07928691 * blue;
+
 describe("Display conversion", () => {
   test("photographic highlights retain color direction and approach a neutral finite peak", async () => {
     const colors = [
@@ -86,9 +89,10 @@ describe("Display conversion", () => {
       [2, 0.5, 0.1],
       [100, 25, 5],
       [1000, 1000, 1000],
-    ];
+      [-0.06, 0.3, 0.14],
+    ] as const;
     const cases = [1, 4].flatMap((peak) =>
-      colors.map((color) => [...color.map((c) => c * peak), peak]),
+      colors.map(([r, g, b]) => [r * peak, g * peak, b * peak, peak] as const),
     );
     const result = await computeReadback(
       `${presentation}
@@ -96,7 +100,7 @@ describe("Display conversion", () => {
       @group(0) @binding(1) var<storage, read_write> outputs: array<vec4f>;
       @compute @workgroup_size(1) fn probe(@builtin(global_invocation_id) id: vec3u) {
         let p = inputs[id.x];
-        outputs[id.x] = vec4f(photographic_shoulder(p.rgb, p.w), 1);
+        outputs[id.x] = vec4f(photographic_shoulder(photographic_gamut(p.rgb), p.w), 1);
       }`,
       new Float32Array(cases.flat()),
       cases.length * 4,
@@ -104,27 +108,27 @@ describe("Display conversion", () => {
       [],
       "probe",
     );
-    for (const [index, input] of cases.entries()) {
-      const peak = input[3] ?? NaN;
+    for (const [index, [red, green, blue, peak]] of cases.entries()) {
       const [r = NaN, g = NaN, b = NaN] = result.subarray(index * 4, index * 4 + 3);
       expect(
         [r, g, b].every((value) => Number.isFinite(value) && value >= 0 && value <= peak),
       ).toBe(true);
-      if (index % colors.length < 3) {
-        for (const [channel, value] of [r, g, b].entries()) {
-          expect(value).toBeCloseTo(input[channel] ?? NaN, 6);
-        }
-      }
-      if (index % colors.length === 3 || index % colors.length === 4) {
-        expect((r - g) / (g - b)).toBeCloseTo(3.75, 4);
-      }
-      if (index % colors.length === 4) {
-        expect((r - b) / r).toBeLessThan(0.12);
-      }
-      if (index % colors.length === 5) {
+      if (Math.min(red, green, blue) < 0) {
+        expect(Math.min(r, g, b)).toBe(0);
+        expect(p3Luminance(r, g, b)).toBeCloseTo(p3Luminance(red, green, blue), 6);
+      } else if (Math.max(red, green, blue) <= 0.7 * peak) {
+        expect(r).toBeCloseTo(red, 6);
+        expect(g).toBeCloseTo(green, 6);
+        expect(b).toBeCloseTo(blue, 6);
+      } else if (red === green && green === blue) {
         expect(r).toBeCloseTo(peak, 2);
         expect(r).toBe(g);
         expect(g).toBe(b);
+      } else {
+        expect((r - g) / (g - b)).toBeCloseTo((red - green) / (green - blue), 4);
+        if (red >= 100 * peak) {
+          expect((r - b) / r).toBeLessThan(0.12);
+        }
       }
     }
   });

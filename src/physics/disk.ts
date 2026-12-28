@@ -1,12 +1,13 @@
 import { circularOrbit } from "./circular-orbits.ts";
 import type { KerrMetric } from "./geometry.ts";
+import { plungeStreamlines } from "./plunge.ts";
 import { solarGravitationalRadius, speedOfLight } from "./units.ts";
 
 /** Shared by the GPU allocation and the radial quadrature. */
 export const diskProfileSize = 512;
 
 /**
- * Samples concentrated near the inner edge of unit-accretion-rate, zero-inner-torque disk flux.
+ * Samples concentrated near the inner edge of the circular disk at unit accretion rate.
  *
  * @remarks
  * Radii are in M. The profile owns its flux and temperature arrays; readonly
@@ -15,12 +16,14 @@ export const diskProfileSize = 512;
 export interface DiskProfile {
   readonly inner: number;
   readonly outer: number;
-  /** Two coordinate orbital periods at the inner edge in M, for renewal of the disk texture. */
+  /** Retarded offsets for a noncircular extension, absent for circular disks. */
+  readonly streamlines: Float32Array<ArrayBuffer> | null;
+  /** One coordinate orbital period at the inner edge in M, for renewal of the disk texture. */
   readonly cohortDuration: number;
   /** Multiplier giving the tapered inverse-square vertical column unit peak. */
   readonly columnNormalization: number;
-  /** Maximum dimensionless flux from one face at the sampled radii. */
-  readonly peakFlux: number;
+  /** Peak one-face flux at zero torque, used when switching to a steady surface. */
+  readonly steadyFlux: number;
   readonly flux: Float64Array<ArrayBuffer>;
   /** Temperature divided by the peak temperature, ready for GPU interpolation. */
   readonly temperature: Float32Array<ArrayBuffer>;
@@ -53,6 +56,7 @@ function orbitGradient(space: KerrMetric, r: number) {
   // boundary condition, without subtracting two large derivatives there.
   return {
     omega: orbit.omega,
+    boundary: orbit.angularMomentum / orbit.ut,
     integrand: -orbit.radialStability / (4 * r * root),
     prefactor: (-omegaDerivative * orbit.ut ** 2) / (4 * Math.PI * r),
   };
@@ -71,7 +75,7 @@ export function steadyTemperature(
   // Root the dimensional factors separately. Large M and Ṁ can give
   // a finite temperature even when squaring a length first loses it.
   const scale =
-    (profile.peakFlux / sigma) ** 0.25 * Math.sqrt(speedOfLight / solarGravitationalRadius);
+    (profile.steadyFlux / sigma) ** 0.25 * Math.sqrt(speedOfLight / solarGravitationalRadius);
   return (scale * accretionRate ** 0.25) / Math.sqrt(massSolar);
 }
 
@@ -95,7 +99,7 @@ export function matchingAccretionRate(
  *
  * @param inner - Inner source edge in M, on the intended stable orbit branch.
  * @param outer - Finite outer source edge in M, strictly beyond the inner edge.
- * @param size - Integer sample count of at least two, including both edges.
+ * @param options - Table size (at least two) and optional photosphere edge inside the Kerr ISCO.
  * @returns Fresh caller-owned flux and peak-normalized temperature arrays.
  * @throws RangeError - If emitter evaluation or flux normalization fails inside the annulus.
  */
@@ -103,16 +107,23 @@ export function createDiskProfile(
   space: KerrMetric,
   inner: number,
   outer: number,
-  size = diskProfileSize,
+  options: { readonly size?: number; readonly plungeEdge?: number } = {},
 ): DiskProfile {
+  const { size = diskProfileSize, plungeEdge } = options;
+  // A plunging disk returns three percent of the ISCO angular momentum to the disk.
+  const stress = plungeEdge === undefined ? 0 : 0.03;
   const flux = new Float64Array(size);
   const temperature = new Float32Array(size);
   const logRange = Math.log(outer / inner);
-  let integral = 0;
   let previousRadius = inner;
   let previous = orbitGradient(space, inner);
-  const cohortDuration = (4 * Math.PI) / previous.omega;
-  let maximum = 0;
+  const cohortDuration = (2 * Math.PI) / previous.omega;
+  // F ∝ −Ω′ (E − ΩL)⁻² [∫ (E − ΩL) L′ dr + (Eᵢ − ΩᵢLᵢ) ΔLᵢ].
+  const boundary = stress * previous.boundary;
+  let integral = 0;
+  let steadyFlux = 0;
+  let maximum = previous.prefactor * boundary;
+  flux[0] = maximum;
   for (let index = 1; index < size; index++) {
     const r = index === size - 1 ? outer : inner * Math.exp(logRange * (index / (size - 1)) ** 2);
     const current = orbitGradient(space, r);
@@ -126,11 +137,12 @@ export function createDiskProfile(
     integral +=
       (width / 12) *
       (previous.integrand + 5 * (left.integrand + right.integrand) + current.integrand);
-    const value = current.prefactor * integral;
+    const value = current.prefactor * (integral + boundary);
     if (!(value >= 0) || !Number.isFinite(value)) {
       throw new RangeError("Disk flux left the stable circular-emitter domain.");
     }
     flux[index] = value;
+    steadyFlux = Math.max(steadyFlux, current.prefactor * integral);
     maximum = Math.max(maximum, value);
     previous = current;
     previousRadius = r;
@@ -144,9 +156,11 @@ export function createDiskProfile(
   return {
     inner,
     outer,
+    streamlines:
+      plungeEdge === undefined ? null : plungeStreamlines(space, inner, plungeEdge, size),
     cohortDuration,
     flux,
-    peakFlux: maximum,
+    steadyFlux,
     temperature,
     columnNormalization: diskColumnNormalization(inner, outer),
   };

@@ -1,7 +1,6 @@
 import * as fc from "fast-check";
 import { expect, test } from "vitest";
 
-import { createOptics } from "../../src/gpu/optics/engine.ts";
 import barrierSource from "../../src/gpu/wgsl/geodesics/barriers.wgsl?raw";
 import { initialAppearance } from "../../src/scene/appearance.ts";
 import { initialPlasma } from "../../src/scene/plasma.ts";
@@ -24,7 +23,43 @@ function potentialSign(values: readonly number[]): bigint {
   return (p * p - delta * k) * denominator - delta * amplitude * r2 * unit ** 3n;
 }
 
-const finite = (min: number, max: number) => fc.double({ min, max, noNaN: true });
+// A double range spanning zero mostly rounds to tiny values or zero on upload.
+// This grid stays exact in f32 throughout the sampled interval.
+const grid = (min: number, max: number) =>
+  fc.integer({ min: min * 65536, max: max * 65536 }).map((n) => n / 65536);
+
+async function checkExclusions(cases: readonly number[][]) {
+  const inputs = new Float32Array(12 * cases.length);
+  cases.forEach((row, i) => inputs.set(row, 12 * i));
+  const output = await computeReadback(
+    `${geodesics}\n${barrierSource}
+    @group(0) @binding(0) var<storage, read> input: array<vec4f>;
+    @group(0) @binding(1) var<storage, read_write> output: array<f32>;
+    @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3u) {
+      let first = input[id.x * 3]; let second = input[id.x * 3 + 1];
+      var path: KerrOrbit;
+      path.space = first.xy;
+      path.constants = vec4f(first.zw, second.x, 0);
+      path.plasma = second.zw;
+      path.carter_tail = input[id.x * 3 + 2].x;
+      let forbidden = radial_bounded(path, second.y) && radial_forbidden(path, second.y);
+      output[id.x] = select(0.0, 1.0, forbidden);
+    }`,
+    inputs,
+    cases.length,
+    cases.length,
+  );
+  expect(output.every((value) => value === 0 || value === 1)).toBe(true);
+  for (let i = 0; i < cases.length; i++) {
+    if (output[i] === 1) {
+      const values = Array.from(inputs.subarray(i * 12, i * 12 + 9));
+      expect(potentialSign(values), `case ${i}`).toBeLessThan(0n);
+      values[5] = -(values[5] ?? 0);
+      expect(potentialSign(values), `reflected case ${i}`).toBeLessThan(0n);
+    }
+  }
+  return output;
+}
 
 test("radial source-exclusion signs agree with exact dyadic arithmetic", async () => {
   const fixed: number[][] = [];
@@ -50,55 +85,28 @@ test("radial source-exclusion signs agree with exact dyadic arithmetic", async (
     fixed.push([...critical, 0.22114434838294983, 2.013378858566284, 0, 1, tail]);
   }
   fixed.push([1e30, 0, 1e30, 0, 0, 1, 0, 1]);
+  const output = await checkExclusions(fixed);
+  // Require useful exclusion without freezing how aggressively uncertain signs are certified.
+  expect(Array.from(output.slice(neck, neck + 3))).toEqual([1, 1, 0]);
+  expect(output[cancellation]).toBe(0);
+  expect(output[fixed.length - 1]).toBe(0);
+
   const candidate = fc.tuple(
-    finite(-1.5, 1.5),
-    finite(-1, 1),
-    finite(-2, 2),
-    finite(-20, 20),
-    finite(-10, 100),
-    finite(-10, 30),
-    finite(0, 100),
-    finite(1, 100),
+    grid(-1.5, 1.5),
+    grid(-1, 1),
+    grid(-2, 2),
+    grid(-20, 20),
+    grid(-10, 100),
+    grid(-10, 30),
+    grid(0, 100),
+    grid(1, 100),
   );
+  const batch = fc.noBias(fc.array(candidate, { minLength: 1, maxLength: 128, size: "max" }));
   await fc.assert(
-    fc.property(fc.array(candidate, { maxLength: 24 }), async (generated) => {
-      const cases = [...fixed, ...generated];
-      const inputs = new Float32Array(
-        cases.flatMap((row) => [...row.slice(0, 8), row[8] ?? 0, 0, 0, 0]),
-      );
-      const output = await computeReadback(
-        `${geodesics}\n${barrierSource}
-    @group(0) @binding(0) var<storage, read> input: array<vec4f>;
-    @group(0) @binding(1) var<storage, read_write> output: array<f32>;
-    @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3u) {
-      let first = input[id.x * 3]; let second = input[id.x * 3 + 1];
-      var path: KerrOrbit;
-      path.space = first.xy;
-      path.constants = vec4f(first.zw, second.x, 0);
-      path.plasma = second.zw;
-      path.carter_tail = input[id.x * 3 + 2].x;
-      let forbidden = radial_bounded(path, second.y) && radial_forbidden(path, second.y);
-      output[id.x] = select(0.0, 1.0, forbidden);
-    }`,
-        inputs,
-        cases.length,
-        cases.length,
-      );
-      expect(output.every((value) => value === 0 || value === 1)).toBe(true);
-      for (let i = 0; i < cases.length; i++) {
-        if (output[i] === 1) {
-          const values = Array.from(inputs.subarray(i * 12, i * 12 + 9));
-          expect(potentialSign(values), `case ${i}`).toBeLessThan(0n);
-          values[5] = -(values[5] ?? 0);
-          expect(potentialSign(values), `reflected case ${i}`).toBeLessThan(0n);
-        }
-      }
-      // Require useful exclusion without freezing how aggressively uncertain signs are certified.
-      expect(Array.from(output.slice(neck, neck + 3))).toEqual([1, 1, 0]);
-      expect(output[cancellation]).toBe(0);
-      expect(output[fixed.length - 1]).toBe(0);
+    fc.property(batch, async (cases) => {
+      await checkExclusions(cases);
     }),
-    { numRuns: 8 },
+    { numRuns: 3 },
   );
 });
 
@@ -135,13 +143,11 @@ test("extremal capture distinguishes both kinds of asymptote from nearby turns",
 
 gpuTest(
   "interior image and selected rays distinguish excluded sources from disk hits",
-  async ({ device }) => {
-    using owned = new DisposableStack();
-    const optics = owned.adopt(await createOptics(device), (value) => value.dispose());
+  async ({ device, optics }) => {
     const scene = createScene({
       ...initialScene,
       space: { spin: 0.7, charge: 0.2 },
-      disk: { inner: 3.304466962814331, outer: 64, accretionRate: null },
+      disk: { inner: 3.304466962814331, outer: 64, model: "prescribed" },
       // Keep the minimized detector pixels independent of curated camera composition.
       camera: { forward: [-1, 0, 0], up: [0, -1, 0] },
       observer: {
@@ -203,13 +209,11 @@ gpuTest(
 
 gpuTest(
   "a horizon generator, an axial capture and both disconnected radial directions retain distinct results",
-  async ({ device }) => {
-    using owned = new DisposableStack();
-    const optics = owned.adopt(await createOptics(device), (value) => value.dispose());
+  async ({ device, optics }) => {
     const horizon = createScene({
       ...initialScene,
       space: { spin: 0, charge: 0 },
-      disk: { inner: 6, outer: 64, accretionRate: null },
+      disk: { inner: 6, outer: 64, model: "prescribed" },
       observer: {
         ...initialScene.observer,
         radius: 2,
@@ -294,15 +298,13 @@ gpuTest(
 
 gpuTest(
   "radial, grazing and refracted rays distinguish the RN singularity from the next exterior",
-  async ({ device }) => {
-    using owned = new DisposableStack();
-    const optics = owned.adopt(await createOptics(device), (value) => value.dispose());
+  async ({ device, optics }) => {
     const charge = Math.fround(1e-12);
     const observe = (refracted: boolean) => {
       const scene = createScene({
         ...initialScene,
         space: { spin: 0, charge },
-        disk: { inner: 10, outer: 30, accretionRate: null },
+        disk: { inner: 10, outer: 30, model: "prescribed" },
         plasma: refracted ? { ...initialPlasma, density: 1e8 } : null,
         observer: {
           radius: 65,
@@ -362,10 +364,7 @@ gpuTest(
 
 gpuTest(
   "equatorial counts include the Schwarzschild arc below the final recorded point",
-  async ({ device }) => {
-    using owned = new DisposableStack();
-    const optics = owned.adopt(await createOptics(device), (value) => value.dispose());
-
+  async ({ device, optics }) => {
     // Static north pole at 3 M, tan(ψ) = 20(y−½). Direct integration of
     // J dr / √(E²r⁴ + r(2−r)(J²+fᵣ)) from 0 to 3 with r = 3s² gives
     // the sweeps in units of π below. The first equator lies at ½π,

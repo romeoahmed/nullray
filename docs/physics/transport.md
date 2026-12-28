@@ -26,7 +26,7 @@ g^3B_{\nu/g}(T)=B_\nu(gT),\qquad
 g^5B_{g\lambda}(T)=B_\lambda(gT).
 $$
 
-Evaluate the thermal spectrum once at $gT$. Bolometric intensity scales as $g^4$ after integrating over frequency. The [CPU Planck function](../../src/physics/radiation.ts) returns wavelength radiance in W sr⁻¹ m⁻³.
+Evaluate the thermal spectrum once at $gT$. Bolometric intensity scales as $g^4$ after integrating over frequency. The [CPU integrator](../../src/physics/radiation.ts) weights $B_\lambda$ in W sr⁻¹ m⁻³ by the CIE matching functions. The [spectral test](../../tests/cpu/sources.test.ts) computes the same $Y$ from $g^3B_{\nu/g}(T)$ using $|d\nu/d\lambda|=c/\lambda^2$.
 
 ## Projecting momentum at an emitter
 
@@ -37,7 +37,7 @@ E-\Omega L=\frac{P-BL}{A},\qquad
 P=[E+a(aE-L)]+E(r-1)(r+1).
 $$
 
-For the [disk](emission.md#neutral-circular-emitter), $u=\sqrt{r-q^2}$ and $B=r^2(u-a)/(r^2+a u)$. Evaluate $u-a$ by rationalization for positive spin. For the locally nonrotating frame used by the [jet](emission.md#prescribed-jets), $B=-a\Delta/(g_{\phi\phi}/\sin^2\theta)$. Use the regular limit of the denominator on the axis.
+For the [circular disk](emission.md#neutral-circular-emitter), $u=\sqrt{r-q^2}$ and $B=r^2(u-a)/(r^2+a u)$. Evaluate $u-a$ by rationalization for positive spin. The [plunging surface](emission.md#plunging-surface) uses a separate projection with nonzero radial velocity. For the locally nonrotating frame used by the [jet](emission.md#prescribed-jets), $B=-a\Delta/(g_{\phi\phi}/\sin^2\theta)$. Use the regular limit of the denominator on the axis.
 
 The radial and polar basis vectors are the same for both circular frames. From the [angular momentum vector](../numerics/geodesics.md#pole-free-angular-motion) and the Mino radial rate $r'$, the [shader](../../src/gpu/wgsl/imaging/transfer.wgsl) obtains
 
@@ -65,7 +65,7 @@ The hot endpoint at $u=0$ uses the analytic Rayleigh–Jeans slope $B_\lambda/T\
 
 ### Emission angle
 
-Use the height $z=r\cos\theta$ for both the surface and the prescribed disk column. Its gradient is orthogonal to a circular emitter. For emitted frequency $\varepsilon_e=-p\cdot u_e$,
+Use the height $z=r\cos\theta$ for both the surface and the prescribed disk column. Its gradient is orthogonal to a circular emitter and, on the equator, to the radial drift of plunging gas. For emitted frequency $\varepsilon_e=-p\cdot u_e$,
 
 $$
 g^{zz}=\frac{r^2\sin^2\theta+\Delta\cos^2\theta}{\Sigma},\qquad
@@ -142,12 +142,12 @@ A geometric destination does not guarantee a usable spectrum. Missing samples co
 
 ## Display transform
 
-[Glare](../numerics/image-formation.md#bloom) mixes $(1-b)I+b\mathcal B[I]$ before color conversion. [Presentation](../../src/gpu/wgsl/passes/present.wgsl) converts signed linear sRGB to linear Display P3/D65 using [W3C coefficients](https://www.w3.org/TR/css-color-4/#color-conversion-code), then clips negative destination channels. Vacuum photographs apply diagonal gains that neutralize a selected 2500–12000 K blackbody while preserving its reference Y. Exposure multiplies the light by $2^{EV}$.
+[Glare](../numerics/image-formation.md#bloom) mixes $(1-b)I+b\mathcal B[I]$ before color conversion. [Presentation](../../src/gpu/wgsl/passes/present.wgsl) converts signed linear sRGB to linear Display P3/D65 using [W3C coefficients](https://www.w3.org/TR/css-color-4/#color-conversion-code), then maps the result into gamut. For vacuum photographs let $m$ be the lowest P3 component and $Y$ the P3 luminance. If $m<0<Y$, replace $c$ by $(c-m\boldsymbol 1)Y/(Y-m)$. This reduces saturation toward D65 at constant luminance. Nonpositive luminance maps to black. Radio and diagnostics clamp negative primaries independently. Vacuum photographs then apply diagonal gains that neutralize a selected 2500–12000 K blackbody while preserving its reference Y. Exposure multiplies the light by $2^{EV}$.
 
 For exposed color $c$ and display peak $H$, let $p=\max(c)/H$. The vacuum response is linear through $p=0.7$. Above it,
 
 $$
-p'=1-\frac{0.09}{p-0.4},\qquad w=0.08(p-p'),\qquad
+p'=1-\frac{0.09}{p-0.4},\qquad w=0.08\,\frac{(p-p')^2}{2+p-p'},\qquad
 c_{\rm out}=Hp'\frac{c/(Hp)+w\boldsymbol 1}{1+w}.
 $$
 

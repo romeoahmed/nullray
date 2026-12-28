@@ -23,7 +23,8 @@ import { gyroscopeFrame } from "../physics/transport.ts";
 import type { Vec3 } from "../physics/vector.ts";
 import { finite, positiveNormalF32, record, vector3 } from "./decode.ts";
 import type { Result } from "./decode.ts";
-import type { Disk, Observer, Scene } from "./scene.ts";
+import type { Disk } from "./disk.ts";
+import type { Observer, Scene } from "./scene.ts";
 
 /**
  * Observer-motion inputs, independent of navigation and source playback.
@@ -66,6 +67,8 @@ interface PreparedObserver {
  */
 export interface PreparedScene extends PreparedObserver {
   readonly disk: DiskProfile;
+  /** Inner boundary for ray events, including any noncircular extension. */
+  readonly emittingEdge: number;
   /** Least representable exterior radius on the stable branch, if supported. */
   readonly isco: number | null;
   /** Effective temperature in kelvin. A prescribed appearance supplies its own scale. */
@@ -313,7 +316,7 @@ export function prepareScene(
   const { geometry } = observer.value;
   const { roots } = space;
   const inner = source.inner === "isco" ? edge : source.inner;
-  const { outer, accretionRate } = source;
+  const { outer } = source;
   if (inner === null) {
     return fail(
       roots.kind === "extremal"
@@ -337,22 +340,46 @@ export function prepareScene(
   if (roots.kind !== "none" && inner <= roots.outer) {
     return fail("The emitting annulus must lie in the positive-radius exterior.");
   }
+  let emittingEdge = inner;
+  const plunge = source.model === "plunge";
+  if (plunge) {
+    if (
+      source.inner !== "isco" ||
+      space.charge !== 0 ||
+      roots.kind === "none" ||
+      Math.abs(space.spin) > Math.fround(0.998)
+    ) {
+      return fail(
+        "The plunging surface follows the Kerr ISCO and requires zero charge and |spin| ≤ 0.998.",
+      );
+    }
+    // Truncate this prescribed photosphere outside the horizon. Keep a
+    // finite gap in both charts even at the largest supported spin.
+    emittingEdge = Math.fround(roots.outer + 0.05 * (inner - roots.outer));
+  }
   const radius = Math.fround(geometry.point.radius);
-  if (Math.fround(geometry.principal[3]) === 0 && radius >= inner && radius <= outer) {
+  if (Math.fround(geometry.principal[3]) === 0 && radius >= emittingEdge && radius <= outer) {
     return fail("The observer cannot lie on the emitting disk surface.");
   }
   try {
     const old = reusable?.prepared.disk;
     const disk =
-      old?.inner === inner && old.outer === outer ? old : createDiskProfile(space, inner, outer);
+      old?.inner === inner &&
+      old.outer === outer &&
+      reusable?.prepared.emittingEdge === emittingEdge
+        ? old
+        : createDiskProfile(space, inner, outer, plunge ? { plungeEdge: emittingEdge } : {});
     const peakTemperature =
-      accretionRate === null
-        ? null
-        : Math.fround(steadyTemperature(disk, massSolar, accretionRate));
+      source.model === "steady"
+        ? Math.fround(steadyTemperature(disk, massSolar, source.accretionRate))
+        : null;
     if (peakTemperature !== null && !positiveNormalF32(peakTemperature)) {
       return fail("The mass and accretion rate give an unrepresentable disk temperature.");
     }
-    return { ok: true, value: { ...observer.value, disk, isco: edge, peakTemperature } };
+    return {
+      ok: true,
+      value: { ...observer.value, disk, emittingEdge, isco: edge, peakTemperature },
+    };
   } catch (error) {
     return fail(
       error instanceof Error

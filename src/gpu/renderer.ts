@@ -145,11 +145,11 @@ export async function createRenderer(
       if (plan === "restart" || plan === "sample") {
         coverage = undefined;
         if (tileIndex === 0) {
-          batch = sampleBatch(sampling, samples);
+          batch = sampleBatch(sampling, samples, next.shutter);
           tiles = sampling === "live" ? [] : detectorTiles(width, height, tileSide / batch.side);
         }
         const tile = tiles[tileIndex];
-        const frame = { time, view: opticalView, appearance };
+        const frame = { time, view: opticalView, appearance, preview: sampling === "live" };
         const count = batch.side ** 2;
         if (tile) {
           const { stokes: sample } = optics.encode(encoder, scene, width, height, {

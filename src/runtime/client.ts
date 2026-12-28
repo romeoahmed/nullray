@@ -133,7 +133,7 @@ export function createRenderClient(
      *
      * @param width - Nonnegative integer content width in device pixels.
      * @param height - Nonnegative integer content height in device pixels.
-     * @param time - Optional restored source epoch in M; omission retains the worker clock.
+     * @param time - Detector epoch in M. Omit to retain the worker clock.
      * @returns The new revision, or the unchanged revision after failure/disposal.
      */
     update(
@@ -173,13 +173,14 @@ export function createRenderClient(
     /**
      * Request device reinitialization while the worker is alive.
      *
+     * @param time - Resume at the last epoch the UI received, in M.
      * @returns False after a worker crash, requiring a new canvas/client. True only
      * means the request was sent; it does not certify successful reinitialization.
      * A disposed client returns false and sends no request.
      */
-    retry() {
+    retry(time: number) {
       if (phase === "active") {
-        send({ type: "retry" });
+        send({ type: "retry", time });
       }
       return phase === "active";
     },

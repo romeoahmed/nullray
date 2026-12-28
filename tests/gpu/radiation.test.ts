@@ -1,6 +1,5 @@
 import { describe, expect, test } from "vitest";
 
-import { createOptics } from "../../src/gpu/optics/engine.ts";
 import { opticalFrameLanes, writeOpticalFrame } from "../../src/gpu/optics/frame.ts";
 import { opticalSource } from "../../src/gpu/optics/shaders.ts";
 import { createStructureField } from "../../src/gpu/sources/structure.ts";
@@ -12,17 +11,14 @@ import { circularOrbit, isco } from "../../src/physics/circular-orbits.ts";
 import { kerrMetric } from "../../src/physics/geometry.ts";
 import { latticeSize } from "../../src/physics/lattice.ts";
 import { plasmaFrequencySquared } from "../../src/physics/plasma.ts";
-import {
-  blackbodyXYZ,
-  createBlackbodyTable,
-  diskFrequencyRatio,
-  xyzToLinearRGB,
-} from "../../src/physics/radiation.ts";
+import { inflowFraction } from "../../src/physics/plunge.ts";
+import { blackbodyXYZ, createBlackbodyTable, xyzToLinearRGB } from "../../src/physics/radiation.ts";
 import { createJetTable, jetSpectrum, jetTableSize } from "../../src/physics/synchrotron.ts";
 import { initialAppearance } from "../../src/scene/appearance.ts";
 import { initialJet } from "../../src/scene/jet.ts";
+import { diskLimit } from "../../src/scene/preparation.ts";
 import { createScene, initialScene } from "../../src/scene/scene.ts";
-import { kerrFlux } from "../reference/disk.ts";
+import { inflowRays, kerrFlux } from "../reference/disk.ts";
 import { computeReadback, readPixels, test as gpuTest } from "./compute.ts";
 
 const periodicError = (x: number, period: number) => Math.abs(x - period * Math.round(x / period));
@@ -34,11 +30,48 @@ describe("Spectral transport", () => {
       let root = sqrt(r - q * q);
       let g = kerr_geometry(vec2f(a, q), vec3f(r, 1.570796326794897, 0), 1);
       let orbit = disk_orbit(g, root, d, 1);
-      let omega = orbit.omega;
-      let frequency = disk_frequency(g, orbit, vec2f(e, l));
-      if (!(frequency > 0)) { return vec2f(-1, 0); }
-      return vec2f(1 / frequency, omega);
+      return vec2f(disk_frequency(g, orbit, vec2f(e, l)), orbit.omega);
     }`;
+
+  test("visible cooling break matches direct electron, pitch and color integrals", async () => {
+    // [x at 500 THz, γ_min/γ_break, linear RGB]. Integrate K_{5/3} via cosh
+    // and pitch with 320 Simpson intervals each, then ln(γ/γ_min) with
+    // 1536 intervals per slope and CIE samples at 1 nm. No moment tables.
+    const cases = [
+      [1e-6, 1, 0.0025435182, 0.0028914893, 0.0045771333],
+      [0.03, 0.05, 0.068047034, 0.076800573, 0.1201945],
+      [1, 0.3, 0.10815738, 0.11152191, 0.15161911],
+      [1, 1, 0.10527048, 0.10693578, 0.14186505],
+      [4, 0.8, 0.037232047, 0.032810619, 0.036075288],
+      [30, 0.12, 0.0062450543, 0.0056588381, 0.0065496691],
+      [240, 0.5, 0.00011973564, 0.00010189842, 0.00010877839],
+      [1e5, 0.001, 1.9924581e-6, 1.829218e-6, 2.1629772e-6],
+      [1e5, 1, 9.6786107e-9, 8.2367717e-9, 8.7929011e-9],
+    ] as const;
+    const result = await computeReadback(
+      synchrotron +
+        `
+      @group(0) @binding(0) var<storage, read> inputs: array<vec2f>;
+      @group(0) @binding(1) var<storage, read_write> output: array<vec4f>;
+      @group(0) @binding(2) var<storage, read> jet_table: array<f32>;
+      @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3u) {
+        let p = inputs[id.x];
+        let spectrum = vec4f(log(p.x), 1, 0, ${jetTableSize});
+        output[id.x] = vec4f(jet_emissivity(spectrum, 1, 1, p.y, 0, false), 1);
+      }`,
+      new Float32Array(cases.flatMap(([x, q]) => [x, q])),
+      4 * cases.length,
+      cases.length,
+      [createJetTable("visible")],
+    );
+    for (const [i, [x, q, ...rgb]] of cases.entries()) {
+      for (const [j, value] of rgb.entries()) {
+        expect(Math.abs((result[i * 4 + j] ?? NaN) / value - 1), `x=${x}, q=${q}`).toBeLessThan(
+          0.002,
+        );
+      }
+    }
+  });
 
   test("radio synchrotron recovers the thin power law and the pitch-averaged Razin spectrum", async () => {
     // [x, γ_min² χ/ε², S]. Independent integration over ln(γ/γ_min),
@@ -80,7 +113,7 @@ describe("Spectral transport", () => {
       @group(0) @binding(2) var<storage, read> jet_table: array<f32>;
       @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3u) {
         let p = inputs[id.x + 1u];
-        output[id.x] = jet_emissivity(inputs[0], p.x, p.y, p.z, true).x;
+        output[id.x] = jet_emissivity(inputs[0], p.x, p.y, 1, p.z, true).x;
       }`,
       new Float32Array(data),
       samples.length,
@@ -156,40 +189,65 @@ describe("Spectral transport", () => {
     }
   });
 
-  test("advected material joins continuously in azimuth and at renewed emission epochs", async () => {
+  test("Schwarzschild shear per orbit and log radius is −3π even in a distant annulus", async () => {
+    const radii = new Float32Array([6, 1e4, 1e10, 1e16]);
+    const result = await computeReadback(
+      `${fieldSource}\n${structure}
+      @group(0) @binding(0) var<storage, read> radii: array<f32>;
+      @group(0) @binding(1) var<storage, read_write> output: array<f32>;
+      @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3u) {
+        let r = radii[id.x];
+        let period = 6.283185307179586 * r * sqrt(r);
+        output[id.x] = disk_log_shear(vec2f(0), r, sqrt(r) / (r * r), period);
+      }`,
+      radii,
+      radii.length,
+      radii.length,
+    );
+    for (const shear of result) {
+      expect(shear).toBeCloseTo(-3 * Math.PI, 5);
+    }
+  });
+
+  test("advected material repeats after a full lattice period and joins across renewals", async () => {
     const space = kerrMetric({ spin: 0.7, charge: 0.2 });
     const inner = 3.3;
     const orbit = circularOrbit(space, inner, 1);
     if (!orbit) {
       throw new Error("Timelike material fixture required.");
     }
+    const life = (2 * Math.PI) / orbit.omega;
     const records = [6, 16, 30].flatMap((radius) =>
-      [-1, 0, 1, 1000].flatMap((cycle) =>
-        [0, 1].map((footprint) => [radius, 0.7, (4 * Math.PI * cycle) / orbit.omega, footprint]),
+      [-1, 0, 1, 255].flatMap((epoch) =>
+        [0, 1].map((footprint) => [radius, epoch, 0.7, footprint]),
       ),
     );
     const result = await computeReadback(
       `${fieldSource}\n${structure}
       @group(0) @binding(0) var<storage, read> inputs: array<vec4f>;
-      struct Samples { value: DiskCloud, wrap: DiskCloud, past: DiskCloud, future: DiskCloud }
+      struct Samples { value: DiskCloud, wrap: DiskCloud, past: DiskCloud, future: DiskCloud, blurred: DiskCloud }
       @group(0) @binding(1) var<storage, read_write> outputs: array<Samples>;
       @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3u) {
         let p = inputs[id.x];
         let root = sqrt(p.x - 0.04);
         let omega = root / (p.x * p.x + 0.7 * root);
-        let clock = vec3f(${(4 * Math.PI) / orbit.omega}, 0, 0);
-        let span = p.w * vec3f(0.1, 0.005 - omega * 0.3, 0.2);
-        let direction = vec2f(cos(p.y), sin(p.y));
-        let phi = p.y + 6.283185307179586;
-        let wrapped = vec2f(cos(phi), sin(phi));
+        // Straddle the local join by two millionths of a period. Keep
+        // the integral epoch separate, as in the production frame clock.
+        let life = ${life};
+        let offset = 4 * (1 - omega * life / 6.283185307179586);
+        let clock = vec3f(life, -offset, p.y);
+        let span = p.w * vec4f(0.1, 0.005 - omega * 0.3, 0.2, 0.3);
+        let direction = vec2f(cos(p.z), sin(p.z));
+        let wrapped = clock + vec3f(0, 0, 256);
         outputs[id.x] = Samples(
-          disk_cloud(vec2f(0.7, 0.2), 3.3, p.x, direction, 0, p.z, omega, 1, clock, span),
-          disk_cloud(vec2f(0.7, 0.2), 3.3, p.x, wrapped, 0, p.z, omega, 1, clock, span),
-          disk_cloud(vec2f(0.7, 0.2), 3.3, p.x, direction, 0, p.z - 0.001, omega, 1, clock, span),
-          disk_cloud(vec2f(0.7, 0.2), 3.3, p.x, direction, 0, p.z + 0.001, omega, 1, clock, span));
+          disk_cloud(vec2f(0.7, 0.2), 3.3, p.x, direction, 0, 0, omega, 1, clock, span, 0),
+          disk_cloud(vec2f(0.7, 0.2), 3.3, p.x, direction, 0, 0, omega, 1, wrapped, span, 0),
+          disk_cloud(vec2f(0.7, 0.2), 3.3, p.x, direction, 0, -2e-6 * life, omega, 1, clock, span, 0),
+          disk_cloud(vec2f(0.7, 0.2), 3.3, p.x, direction, 0, 2e-6 * life, omega, 1, clock, span, 0),
+          disk_cloud(vec2f(0.7, 0.2), 3.3, p.x, direction, 0, life * p.w / 2, omega, 1, clock, vec4f(0, 4, 0, 0), 0));
       }`,
       new Float32Array(records.flat()),
-      records.length * 16,
+      records.length * 20,
       records.length,
       [],
       "main",
@@ -205,8 +263,14 @@ describe("Spectral transport", () => {
       },
     );
     expect(result.every(Number.isFinite)).toBe(true);
-    for (let i = 0; i < result.length; i += 16) {
-      if (records[i / 16]?.[3] === 0) {
+    // Once the whole field is unresolved, the same lognormal moments
+    // must survive both the start and the midpoint of a handoff.
+    const variance = (0.1616112067 * (26 / 35) * 0.25 * (1 - 0.72 ** 12)) / (1 - 0.72 ** 2);
+    for (let i = 0; i < result.length; i += 20) {
+      expect(result[i + 16]).toBeCloseTo(2.88 * variance, 6);
+      expect(result[i + 18]).toBeCloseTo(0, 6);
+      expect(result[i + 19]).toBeCloseTo(variance, 6);
+      if (records[i / 20]?.[3] === 0) {
         expect(result[i + 3]).toBe(0);
       }
       for (const channel of [0, 1, 2, 3]) {
@@ -217,6 +281,61 @@ describe("Spectral transport", () => {
           Math.abs((result[i + 8 + channel] ?? NaN) - (result[i + 12 + channel] ?? NaN)),
         ).toBeLessThan(0.01);
       }
+    }
+  });
+
+  test("Kerr inflow velocity and frequency match the Boyer–Lindquist contraction in both null charts", async () => {
+    const data: number[] = [];
+    const reference: number[][] = [];
+    for (const spin of [-0.998, -0.6, 0, 0.7, 0.998]) {
+      const a = Math.fround(spin);
+      const space = kerrMetric({ spin: a, charge: 0 });
+      const edge = diskLimit(space);
+      expect.assert(edge !== null && space.roots.kind !== "none");
+      const cutoff = space.roots.outer + 0.05 * (edge - space.roots.outer);
+      // Straddle the ISCO at f32 resolution and include a radius where r⁴ overflows f32.
+      const ulp = 2 ** (Math.floor(Math.log2(edge)) - 23);
+      const radii = [cutoff, (edge + cutoff) / 2, edge - ulp, edge, 1.7 * edge, 1e10];
+      for (const r of radii.map(Math.fround)) {
+        const flow = [edge, Math.sqrt(2 / (3 * edge)), inflowFraction];
+        for (const ray of inflowRays(a, edge, r, inflowFraction)) {
+          const { time, radial, phi, delta, e, l, speed, frequency } = ray;
+          for (const chart of [-1, 1]) {
+            for (const side of [-1, 1]) {
+              data.push(a, r, chart, side, ...flow, delta, side * e, side * l, speed, 0);
+              const longitude = side * phi + (chart * a * radial) / delta;
+              reference.push([
+                side * time + (chart * 2 * r * radial) / delta,
+                radial - chart * a * longitude,
+                r * longitude,
+                frequency,
+              ]);
+            }
+          }
+        }
+      }
+    }
+    const result = await computeReadback(
+      `${source}
+      struct Input { event: vec4f, flow: vec4f, photon: vec4f }
+      @group(0) @binding(0) var<storage, read> inputs: array<Input>;
+      @group(0) @binding(1) var<storage, read_write> outputs: array<vec4f>;
+      @compute @workgroup_size(1) fn probe(@builtin(global_invocation_id) id: vec3u) {
+        let p = inputs[id.x];
+        let g = kerr_geometry_from_direction(vec2f(p.event.x, 0), p.event.y, vec3f(1, 0, 0), p.event.z);
+        let tangent = MaterialTangent(vec4f(0), vec3f(p.photon.z, 0, 0), vec3f(0, 0.5, p.photon.y));
+        let point = plunging_surface(g, tangent, p.photon.xy, p.event.w, p.flow.xyz, p.flow.w);
+        outputs[id.x] = vec4f(point.velocity.xyz, point.frequency);
+      }`,
+      new Float32Array(data),
+      4 * reference.length,
+      reference.length,
+      [],
+      "probe",
+    );
+    for (const [i, expected] of reference.flat().entries()) {
+      const scale = i % 4 === 3 ? expected : Math.max(1, Math.abs(expected));
+      expect(Math.abs((result[i] ?? NaN) - expected) / scale, `component ${i}`).toBeLessThan(5e-6);
     }
   });
 
@@ -273,20 +392,12 @@ describe("Spectral transport", () => {
       const [spin = NaN, charge = NaN, radius = NaN, energy = NaN, momentum = NaN] =
         inputs.subarray(index * 8, index * 8 + 5);
       const emitter = circularOrbit(kerrMetric({ spin, charge }), radius, 1);
-      expect(emitter).toBeDefined();
-      if (!emitter) {
-        throw new Error("Missing timelike reference emitter.");
-      }
+      expect.assert(emitter, "Missing timelike reference emitter.");
       const contraction = emitter.ut * (energy - emitter.omega * momentum);
       const frequency = result[index * 2] ?? NaN;
       const omega = result[index * 2 + 1] ?? NaN;
-      if (contraction <= 0) {
-        expect(frequency).toBe(-1);
-        expect(omega).toBe(0);
-      } else {
-        expect(Math.abs(frequency * contraction - 1)).toBeLessThan(3e-6);
-        expect(Math.abs(omega / emitter.omega - 1)).toBeLessThan(5e-7);
-      }
+      expect(Math.abs(frequency / contraction - 1)).toBeLessThan(3e-6);
+      expect(Math.abs(omega / emitter.omega - 1)).toBeLessThan(5e-7);
     }
   });
 
@@ -300,7 +411,7 @@ describe("Spectral transport", () => {
     const scene = createScene({
       ...initialScene,
       space: { spin: 1, charge: 0 },
-      disk: { inner: r, outer: 2, accretionRate: null },
+      disk: { inner: r, outer: 2, model: "prescribed" },
       plasma: { density: 1.5e20 / plasmaFrequencySquared, frequencyGHz: 10, radius: 1, heating: 0 },
     });
     if (!scene.ok) {
@@ -367,18 +478,17 @@ describe("Spectral transport", () => {
       ...Array.from({ length: 256 }, (_, i) => 480 * (1e11 / 480) ** (i / 255)),
     ];
     const space = kerrMetric({ spin: Math.fround(0.7), charge: Math.fround(0.2) });
-    const rows = temperatures.map((temperature) => ({
+    const rows = temperatures.map(Math.fround).map((temperature) => ({
       temperature,
       emitted: temperature,
       energy: 0,
       angular: 0,
     }));
+    const emitter = circularOrbit(space, 6, 1);
+    expect.assert(emitter);
     for (const angular of [-3, 3]) {
       const energy = Math.fround(0.9);
-      const shift = diskFrequencyRatio(space, { energy, angularMomentum: angular }, 6, 1);
-      if (!shift) {
-        throw new Error("Expected a timelike emitter.");
-      }
+      const shift = 1 / (emitter.ut * (energy - emitter.omega * angular));
       rows.push({ temperature: 6500 * shift, emitted: 6500, energy, angular });
     }
     const result = await computeReadback(
@@ -389,8 +499,8 @@ describe("Spectral transport", () => {
         let p = inputs[id.x];
         var temperature = p.x;
         if (p.y != 0) {
-          let emitter = emitter_frequency(0.7, 0.2, p.y, p.z, 6, 0.47);
-          temperature = observed_temperature(p.x, 1 / emitter.x);
+          let emitter = emitter_frequency(${space.spin}, ${space.charge}, p.y, p.z, 6, ${space.roots.discriminant});
+          temperature = observed_temperature(p.x, emitter.x);
         }
         if (p.w != 0) { temperature = observed_temperature(p.x, p.w); }
         outputs[id.x] = blackbody_radiance(temperature);
@@ -428,9 +538,7 @@ describe("Spectral transport", () => {
 
 gpuTest(
   "a steady disk pixel follows the Schwarzschild surface flux, angular response and redshift",
-  async ({ device }) => {
-    using owned = new DisposableStack();
-    const optics = owned.adopt(await createOptics(device), (value) => value.dispose());
+  async ({ device, optics }) => {
     const radius = 65;
     const impact = 10;
     const energy = Math.sqrt(1 - 2 / radius);
@@ -440,7 +548,7 @@ gpuTest(
       observer: { radius, inclination: 0, azimuth: 0, fieldOfView: 1, motion: { kind: "static" } },
       camera: { forward: [-Math.cos(angle), Math.sin(angle), 0], up: [0, 0, 1] },
       massSolar: 10,
-      disk: { inner: "isco", outer: 14, accretionRate: 1e14 },
+      disk: { inner: "isco", outer: 14, model: "steady", accretionRate: 1e14 },
     });
     if (!result.ok) {
       throw new Error(result.error);

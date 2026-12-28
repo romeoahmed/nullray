@@ -62,10 +62,15 @@ export function referenceBloom(width: number, height: number, data: Float16Array
       break;
     }
   }
+  const enclosed = (radius: number) => 1 - 1 / Math.sqrt(1 + ((250 * radius) / height) ** 2);
+  const energy = levels.map((_, i) => enclosed(Math.min(height * 0.08, 2 ** (i + 1))));
+  let total = (energy.at(-1) ?? 0) - (energy.at(-2) ?? 0);
   for (let index = levels.length - 2; index >= 0; index--) {
     const detail = levels[index];
     if (detail) {
-      result = filter(result, detail.width, detail.height, detail, Math.min(1, 1 / (span - index)));
+      const weight = (energy[index] ?? NaN) - (energy[index - 1] ?? 0);
+      total += weight;
+      result = filter(result, detail.width, detail.height, detail, weight / total);
     }
   }
   return result;

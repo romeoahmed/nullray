@@ -111,14 +111,18 @@ test("unpolarized sky preserves faint Q/U and invalidates all components on fail
   expect([measured[12], meanQ[12], meanU[12]]).toEqual([2 ** 65, -2048, 1024]);
   expect([measured[0], measured[8]]).toEqual([131072, 262144]);
   const detector = owned.adopt(await createPolarimeter(device), (value) => value.dispose());
-  for (const data of [image, average]) {
+  // The analyzer measures (I + Q)/2 at 0° and (I + U)/2 at 45°.
+  for (const [data, angle, expected] of [
+    [image, 0, [64512, 0, 126976]],
+    [average, Math.PI / 4, [66048, 0, 133120]],
+  ] as const) {
     const command = device.createCommandEncoder();
-    const output = detector.encode(command, data, 0, "image");
+    const output = detector.encode(command, data, angle, "image");
     device.queue.submit([command.finish()]);
     // The next iteration reuses the measured image.
     // oxlint-disable-next-line no-await-in-loop
     const pixels = await readPixels(device, output);
-    expect([pixels[0], pixels[4], pixels[8]]).toEqual([64512, 0, 126976]);
+    expect([pixels[0], pixels[4], pixels[8]]).toEqual(expected);
   }
   expect([measured[3], measured[7], measured[11]]).toEqual([1, 0, 1]);
   expect(await history.coverage()).toEqual({
@@ -269,7 +273,7 @@ test("one live submission preserves the analyzed image across four unequal tiles
   const analyzer = owned.adopt(await createPolarimeter(device), (value) => value.dispose());
   // Keep one stellar index so both passes visit stars in the same order.
   const size = tileSide + 1;
-  const frame = { time: 14, view: "image", appearance: initialAppearance } as const;
+  const frame = { time: 14, view: "image", appearance: initialAppearance, preview: true } as const;
   function render(live: boolean) {
     const command = device.createCommandEncoder();
     const stokes = live
@@ -290,7 +294,10 @@ test("one live submission preserves the analyzed image across four unequal tiles
   expect(mismatch).toBe(-1);
 });
 
-test("tiled Halton samples preserve full-detector stars, analyzer and coverage across seams", async ({
+// Three reversed base-5 digits give a strict ordering for all 64 times.
+const rank = (i: number) => 25 * (i % 5) + 5 * (Math.floor(i / 5) % 5) + Math.floor(i / 25);
+
+test("a tiled shutter exposure matches individual Halton rays at their own epochs", async ({
   device,
 }) => {
   using owned = new DisposableStack();
@@ -299,18 +306,21 @@ test("tiled Halton samples preserve full-detector stars, analyzer and coverage a
   const analyzer = owned.adopt(await createPolarimeter(device), (v) => v.dispose());
   const width = 47,
     height = 29;
+  const shutter = 16;
+  const order = Array.from({ length: 64 }, (_, i) => i).toSorted((a, b) => rank(a) - rank(b));
+  const appearance = { ...initialAppearance, skyBrightness: 2 };
   const render = async (limit: number, interleaved: boolean) => {
     let result: GPUTexture | undefined;
     let index = 0;
     while (index < sampleCounts.photograph) {
       const batch = interleaved
-        ? sampleBatch("photograph", index)
+        ? sampleBatch("photograph", index, shutter)
         : ({ first: index, side: 1, offsets: sampleOffset("photograph", index) } as const);
       for (const tile of detectorTiles(width, height, limit)) {
         const encoder = device.createCommandEncoder();
         const image = optics.encode(encoder, initialScene, width, height, {
-          appearance: { ...initialAppearance, skyBrightness: 2 },
-          time: 14,
+          appearance,
+          time: interleaved ? 14 : 14 + shutter * ((order.indexOf(index) + 0.5) / 64 - 0.5),
           view: "image",
           batch,
           tile,
@@ -325,6 +335,10 @@ test("tiled Halton samples preserve full-detector stars, analyzer and coverage a
     }
     const command = device.createCommandEncoder();
     const measured = analyzer.encode(command, result, 0.37, "image");
+    if (!interleaved) {
+      // Inspect the instantaneous midpoint separately from the temporal quadrature.
+      optics.encode(command, initialScene, width, height, { appearance, time: 14, view: "image" });
+    }
     device.queue.submit([command.finish()]);
     return {
       pixels: await readPixels(device, measured),
@@ -334,6 +348,7 @@ test("tiled Halton samples preserve full-detector stars, analyzer and coverage a
   };
   const full = await render(64, false);
   const tiled = await render(17, true);
+  expect(full.coverage).toMatchObject({ samplesPerPixel: 64, unresolvedSamples: 0 });
   expect(tiled.coverage).toEqual(full.coverage);
   expect(tiled.ray).toEqual(full.ray);
   expect(tiled.pixels).toEqual(full.pixels);

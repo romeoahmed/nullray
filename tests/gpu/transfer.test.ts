@@ -45,9 +45,8 @@ test("analytic propagation of a uniform slab agrees for one cell and two half ce
 
 test("grazing, departing and coplanar rays select the correct first disk event", async ({
   device,
+  optics,
 }) => {
-  using owned = new DisposableStack();
-  const optics = owned.adopt(await createOptics(device), (value) => value.dispose());
   const radius = 29.75,
     hit = 10;
   const lapse = Math.sqrt(1 - 2 / radius);
@@ -61,7 +60,7 @@ test("grazing, departing and coplanar rays select the correct first disk event",
         fieldOfView: 0.34,
         motion: { kind: "static" },
       },
-      disk: { inner: 6, outer, accretionRate: null },
+      disk: { inner: 6, outer, model: "prescribed" },
       camera: { forward: [-1, slope, 0], up: [0, 0, 1] },
     });
     if (!scene.ok) {
@@ -121,7 +120,7 @@ test("a dark column transmits a bright sky below 10⁻⁴ and a hot column prese
       fieldOfView: 0.05,
       motion: { kind: "static" },
     },
-    disk: { inner: 6, outer: 14, accretionRate: null },
+    disk: { inner: 6, outer: 14, model: "prescribed" },
     // The axial jet spans both disk edges but never touches this ray.
     jet: initialJet,
     camera: { forward: [1, 0, 0], up: [0, -1, 0] },
@@ -193,7 +192,7 @@ test("a dark column transmits a bright sky below 10⁻⁴ and a hot column prese
   let referenceLight = 0;
   let error = 0;
   for (let phase = 0; phase < 6; phase++) {
-    const time = (4 * Math.PI * 6 ** 1.5 * phase) / 6;
+    const time = (2 * Math.PI * 6 ** 1.5 * phase) / 6;
     const cloud = equatorialCloud(scene.value.observer.azimuth, time);
     const expected = radialColumn(0.12, 2048, cloud);
     // oxlint-disable-next-line no-await-in-loop
@@ -208,9 +207,8 @@ test("a dark column transmits a bright sky below 10⁻⁴ and a hot column prese
 
 test("near comoving cutoff both volume columns survive and a grazing surface keeps its edge", async ({
   device,
+  optics,
 }) => {
-  using owned = new DisposableStack();
-  const optics = owned.adopt(await createOptics(device), (value) => value.dispose());
   // Chromium 161 on Apple Metal 3 lost the full fan around the 8.125 M turn
   // to cancellation in ε²−χ. A control disk at 22–24 M never lost the ray.
   const plasma = { density: 2215429255883.5176, radius: 10, frequencyGHz: 10, heating: 0 };
@@ -227,7 +225,7 @@ test("near comoving cutoff both volume columns survive and a grazing surface kee
         motion: { kind: "static" },
       },
       plasma,
-      disk: { inner: 6, outer: 14, accretionRate: null },
+      disk: { inner: 6, outer: 14, model: "prescribed" },
       camera: { forward: [-Math.sqrt(1 - ref.sine ** 2), 0, -ref.sine], up: [0, -1, 0] },
     });
     if (!scene.ok) {
@@ -301,9 +299,8 @@ test("near comoving cutoff both volume columns survive and a grazing surface kee
 
 test("principal and neighboring rays keep the signed Milne screen through a chart change", async ({
   device,
+  optics,
 }) => {
-  using owned = new DisposableStack();
-  const optics = owned.adopt(await createOptics(device), (value) => value.dispose());
   const observer = {
     radius: 5.5,
     inclination: Math.PI / 2 - 0.15,
@@ -315,7 +312,7 @@ test("principal and neighboring rays keep the signed Milne screen through a char
   const base = createScene({
     space: { spin: 0.9, charge: 0.35 },
     observer,
-    disk: { inner: 6, outer: 17, accretionRate: null },
+    disk: { inner: 6, outer: 17, model: "prescribed" },
   });
   if (!base.ok) {
     throw new Error(base.error);
@@ -399,9 +396,8 @@ test("principal and neighboring rays keep the signed Milne screen through a char
 
 test("normal incidence on the disk axis has a continuous, unpolarized limit", async ({
   device,
+  optics,
 }) => {
-  using owned = new DisposableStack();
-  const optics = owned.adopt(await createOptics(device), (value) => value.dispose());
   // A thick column's tails reach the axis. A normal defined by ∇cosθ
   // vanished there and gave 11.713% polarization just 10⁻⁸ rad away.
   const axis = async (inclination: number) => {
@@ -414,7 +410,7 @@ test("normal incidence on the disk axis has a continuous, unpolarized limit", as
         fieldOfView: 0.5,
         motion: { kind: "static" },
       },
-      disk: { inner: 6, outer: 14, accretionRate: null },
+      disk: { inner: 6, outer: 14, model: "prescribed" },
     });
     if (!axial.ok) {
       throw new Error(axial.error);

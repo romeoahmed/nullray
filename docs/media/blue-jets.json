@@ -8,14 +8,14 @@
   "view": {
     "version": 1,
     "space": {
-      "spin": 0.699999988079071,
+      "spin": 0.6000000238418579,
       "charge": 0
     },
     "massSolar": 1000000,
     "observer": {
       "radius": 65,
-      "inclination": 1.08,
-      "fieldOfView": 0.85,
+      "inclination": 1.13,
+      "fieldOfView": 0.52,
       "chart": "ingoing",
       "motion": {
         "kind": "zamo"
@@ -24,37 +24,38 @@
     },
     "camera": {
       "forward": [-1, 0, 0],
-      "up": [0, -0.9004471023526769, -0.43496553411123023]
+      "up": [0, -0.8472551110134161, -0.5311861979208834]
     },
     "disk": {
-      "inner": 4,
-      "outer": 30,
-      "accretionRate": null
+      "inner": "isco",
+      "outer": 34,
+      "model": "prescribed"
     },
     "jet": {
       "inner": 3,
       "outer": 70,
-      "openingAngle": 0.1,
+      "openingAngle": 0.121,
       "speed": 0.8999999761581421,
-      "density": 8000,
+      "density": 750,
       "field": 1000,
       "gammaMin": 1600
     },
     "plasma": null,
     "appearance": {
-      "diskTemperature": 10500,
+      "diskTemperature": 3110,
       "diskStructure": 1,
-      "diskThickness": 0.03500000014901161,
-      "diskOpticalDepth": 0.18000000715255737,
+      "diskThickness": 0.017999999225139618,
+      "diskOpticalDepth": 0.6000000238418579,
       "otherUniverses": 0,
-      "skyBrightness": 0.699999988079071
+      "skyBrightness": 0.012000000104308128
     },
     "navigation": "orbit",
     "display": "auto",
-    "time": 0,
-    "exposureEV": -0.4,
-    "whiteBalance": 3500,
-    "bloom": 0.12,
+    "time": 67,
+    "exposureEV": 5.4,
+    "shutter": 0,
+    "whiteBalance": 4400,
+    "bloom": 0.13,
     "diagnostic": "image",
     "analyzer": null
   },
@@ -67,7 +68,11 @@
       "name": "Halton",
       "bases": [2, 3],
       "first": 0,
-      "center": [0.4921875, 0.4783950617283951]
+      "center": [0.4921875, 0.4783950617283951],
+      "shutter": {
+        "rule": "stratified midpoint",
+        "orderBase": 5
+      }
     },
     "coverage": {
       "pixels": 8294400,

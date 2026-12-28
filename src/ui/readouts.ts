@@ -35,7 +35,7 @@ export function observationLabel(
   const { samples, targetSamples } = frame;
   switch (motion) {
     case "playing":
-      return frame.animated ? "Live" : "Static sources";
+      return frame.animated ? "Live" : "Static view";
     case "refining":
       return frame.coverage ? "Photo ready" : "Photographing";
     case "paused":
@@ -92,13 +92,22 @@ function observationName({ scene, diagnostic }: SavedView): string {
       return "Horizonless geometry";
     case "exterior":
     case "disconnected":
-      return scene.plasma
-        ? "Refractive field"
-        : scene.jet
-          ? "Disk & polar outflow"
-          : scene.disk.accretionRate !== null
-            ? "Steady thin disk"
-            : "Thermal disk";
+      if (scene.plasma) {
+        return "Refractive field";
+      }
+      if (scene.jet) {
+        return "Disk & polar outflow";
+      }
+      switch (scene.disk.model) {
+        case "steady":
+          return "Steady thin disk";
+        case "prescribed":
+          return "Thermal disk";
+        case "plunge":
+          return "Plunging disk";
+        case "flare":
+          return "Light echo";
+      }
   }
 }
 
@@ -118,7 +127,7 @@ function describeHorizons(structure: Horizons): string {
 /** Describe the disk boundary without assigning matter to a horizon generator. */
 export function diskLimitText({ prepared, space }: Scene): string {
   if (prepared.isco !== null) {
-    return `ISCO edge at ${decimal(prepared.isco)} M.`;
+    return `ISCO at ${decimal(prepared.isco)} M.`;
   }
   return space.roots.kind === "extremal"
     ? "The ISCO limit is on the horizon. Fix the inner edge outside 1 M."

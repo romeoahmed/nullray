@@ -1,7 +1,4 @@
 import { cie1931 } from "../data/cie1931.ts";
-import { circularOrbit } from "./circular-orbits.ts";
-import type { KerrMetric } from "./geometry.ts";
-import type { MotionConstants } from "./motion.ts";
 import { boltzmannConstant, planckConstant, speedOfLight } from "./units.ts";
 import type { Vec3 } from "./vector.ts";
 
@@ -22,26 +19,6 @@ export function blackbodyWhiteBalance(temperature: number): Vec3 {
     xyz[1] / (0.0331942 * r + 0.9668058 * g),
     xyz[1] / (0.01708263 * r + 0.07239744 * g + 0.91051993 * b),
   ];
-}
-
-/**
- * Evaluate Planck spectral radiance per wavelength, in W sr⁻¹ m⁻³.
- *
- * @remarks
- * This is Bλ, not Bν. Extreme otherwise-admissible inputs can still overflow
- * intermediate arithmetic; callers choose the supported spectral range.
- *
- * @param wavelength - Positive finite wavelength in metres.
- * @param temperature - Nonnegative finite temperature in kelvin; zero emits no radiation.
- */
-export function planck(wavelength: number, temperature: number): number {
-  if (temperature === 0) {
-    return 0;
-  }
-  const h = planckConstant;
-  const c = speedOfLight;
-  const k = boltzmannConstant;
-  return (2 * h * c * c) / (wavelength ** 5 * Math.expm1((h * c) / (wavelength * k * temperature)));
 }
 
 // Factor the wavelength-only part of Planck's law out of repeated
@@ -89,28 +66,6 @@ export function xyzToLinearRGB([x, y, z]: Vec3): Vec3 {
     -0.9692436363 * x + 1.8759675015 * y + 0.0415550574 * z,
     0.0556300797 * x - 0.2039769589 * y + 1.0569715142 * z,
   ];
-}
-
-/**
- * Compute observed/emitted frequency for a positive-BL-time circular source.
- *
- * @param photon - Killing constants of a photon normalized to unit detector frequency.
- * @param radius - Positive emitting radius in M.
- * @returns The positive ratio, or `undefined` for an unsupported emitter or emitted energy.
- * Zero and negative Killing energy remain admissible; source-block orientation is not handled here.
- */
-export function diskFrequencyRatio(
-  space: KerrMetric,
-  photon: Pick<MotionConstants, "energy" | "angularMomentum">,
-  radius: number,
-  direction: 1 | -1,
-): number | undefined {
-  const emitter = circularOrbit(space, radius, direction);
-  if (!emitter) {
-    return undefined;
-  }
-  const energy = emitter.ut * (photon.energy - emitter.omega * photon.angularMomentum);
-  return energy > 0 && Number.isFinite(energy) ? 1 / energy : undefined;
 }
 
 /**

@@ -10,11 +10,11 @@ The interface uses named icons from [Lucide](https://lucide.dev/license). [Lucid
 
 ## Example photographs
 
-[Classic disk](docs/media/classic-disk.png) and [Blue accretion flow](docs/media/blue-accretion-flow.png) are rendered with Nullray, © 2026 Romeo Ahmed, and distributed under [Creative Commons Attribution-ShareAlike 4.0 International](https://creativecommons.org/licenses/by-sa/4.0/). They use the HYG catalogue and CIE colour-matching data credited below. The renderings apply Nullray's source, spectral and display models to those data.
+[Classic disk](docs/media/classic-disk.png) and [Blue jets](docs/media/blue-jets.png) are rendered with Nullray, © 2026 Romeo Ahmed, and distributed under [Creative Commons Attribution-ShareAlike 4.0 International](https://creativecommons.org/licenses/by-sa/4.0/). They use the HYG catalogue and CIE colour-matching data credited below. The renderings apply Nullray's source, spectral and display models to those data.
 
 ## Photographic tone mapping
 
-The highlight shoulder in [present.wgsl](src/gpu/wgsl/passes/present.wgsl) adapts the peak-compression and neutral-highlight construction of the [Khronos PBR Neutral tone mapper](https://github.com/KhronosGroup/ToneMapping/tree/main/PBR_Neutral), copyright 2024 The Khronos Group, Inc., under [Apache-2.0](public/licenses/Khronos-Apache-2.0.txt). Nullray omits the surface-reflection offset, changes the compression/desaturation parameters and applies the shoulder to Display P3 with an explicit SDR/HDR content peak. Only the shoulder is adapted. No Khronos endorsement is implied.
+The highlight shoulder in [present.wgsl](src/gpu/wgsl/passes/present.wgsl) adapts the peak-compression and neutral-highlight construction of the [Khronos PBR Neutral tone mapper](https://github.com/KhronosGroup/ToneMapping/tree/main/PBR_Neutral), copyright 2024 The Khronos Group, Inc., under [Apache-2.0](public/licenses/Khronos-Apache-2.0.txt). Nullray omits the surface-reflection offset, changes the compression threshold and delays desaturation with a quadratic onset. It applies the adapted shoulder in Display P3 with an explicit SDR or HDR content peak. No Khronos endorsement is implied.
 
 ## CIE 1931 standard colorimetric observer
 

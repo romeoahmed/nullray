@@ -1,4 +1,4 @@
-/** Live frames have no temporal history; settled views and photographs freeze their epoch. */
+/** Live frames have no history. Settling and photography fix the shutter midpoint. */
 export type SamplingMode = "live" | "settle" | "photograph";
 
 /** Sample budgets per unchanged epoch/raster; spatial resolution is a separate policy. */
@@ -28,6 +28,7 @@ export const photographSequence = {
   bases: [2, 3],
   first: 0,
   center: [meanInverse(2), meanInverse(3)],
+  shutter: { rule: "stratified midpoint", orderBase: 5 },
 } as const;
 
 /**
@@ -61,17 +62,34 @@ export interface SampleBatch {
   readonly first: number;
   readonly side: 1 | 2 | 4;
   readonly offsets: readonly number[];
+  /** One centered coordinate-time offset in M per ray for a finite shutter. */
+  readonly times?: readonly number[];
 }
 
 /** One unjittered ray, shared by live rendering and direct optical probes. */
 export const centerSample: SampleBatch = { first: 0, side: 1, offsets: [0, 0] };
+
+// Rank base-5 radical inverses to visit every time stratum once without
+// locking the shutter order to either coordinate of the Halton pixel.
+function shutterOrder(count: number) {
+  const values = Array.from({ length: count }, (_, i) =>
+    radicalInverse(photographSequence.shutter.orderBase, i),
+  );
+  const sorted = values.toSorted((a, b) => a - b);
+  return values.map((v) => (sorted.indexOf(v) + 0.5) / count - 0.5);
+}
+
+const shutterOffsets = {
+  settle: shutterOrder(sampleCounts.settle),
+  photograph: shutterOrder(sampleCounts.photograph),
+};
 
 /**
  * Keep the first paused updates responsive. Later batches trade a slower
  * presentation cadence for more coherent rays within each workgroup.
  * Start only at a boundary returned by the preceding batch.
  */
-export function sampleBatch(mode: SamplingMode, first: number): SampleBatch {
+export function sampleBatch(mode: SamplingMode, first: number, shutter = 0): SampleBatch {
   if (mode === "live") {
     return centerSample;
   }
@@ -80,5 +98,9 @@ export function sampleBatch(mode: SamplingMode, first: number): SampleBatch {
   for (let i = 0; i < side * side; i++) {
     offsets.push(...sampleOffset(mode, first + i));
   }
-  return { first, side, offsets };
+  if (shutter === 0) {
+    return { first, side, offsets };
+  }
+  const times = shutterOffsets[mode].slice(first, first + side * side).map((t) => t * shutter);
+  return { first, side, offsets, times };
 }

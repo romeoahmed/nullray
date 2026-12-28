@@ -18,6 +18,7 @@ import march from "../wgsl/imaging/march.wgsl?raw";
 import polarization from "../wgsl/imaging/polarization.wgsl?raw";
 import radiation from "../wgsl/imaging/radiation.wgsl?raw";
 import structure from "../wgsl/imaging/structure.wgsl?raw";
+import surface from "../wgsl/imaging/surface.wgsl?raw";
 import synchrotron from "../wgsl/imaging/synchrotron.wgsl?raw";
 import transfer from "../wgsl/imaging/transfer.wgsl?raw";
 import transport from "../wgsl/imaging/transport.wgsl?raw";
@@ -61,6 +62,7 @@ export const opticalSource = {
   "imaging/emitters.wgsl": emitters,
   "imaging/march.wgsl": march,
   "geodesics/trace.wgsl": trace,
+  "imaging/surface.wgsl": surface,
   "passes/image.wgsl": imaging,
 };
 export const starsSource = {

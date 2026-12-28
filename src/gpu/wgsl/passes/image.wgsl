@@ -15,42 +15,13 @@ struct DetectorRay {
 
 /** One validated, phase-dependent dispersion relation for every detector direction. */
 fn detector_ray(g: KerrGeometry, local: vec3f) -> DetectorRay {
-  let momentum = vec4f(1, -sqrt(optical_frame.dispersion.x) * local);
+  let momentum = vec4f(1, -sqrt(optical_frame.times[time_index].medium.x) * local);
   let motion = kerr_motion_data(g, optical_frame.launch * momentum, 0);
   var initial = kerr_initial(g, optical_space().y, motion);
-  initial.plasma = vec2f(optical_frame.dispersion.y, optical_frame.plasma.y);
+  initial.plasma = vec2f(optical_frame.times[time_index].medium.y, optical_frame.plasma.y);
   initial.carter_tail = shell_launch(initial);
   // Null time starts at zero. Only material phases depend on the absolute epoch.
   return DetectorRay(initial, optical_frame.observer * momentum);
-}
-
-/** Surface frequency is local and independent of any supported spectral table. */
-struct DiskSurface {
-  geometry: KerrGeometry,
-  velocity: vec4f,
-  photon: vec4f,
-  omega: f32,
-  frequency: f32,
-}
-
-fn disk_surface(ray: RayResult) -> DiskSurface {
-  if (ray.kind != 2u) { return DiskSurface(); }
-  var r = ray.path.state.radial.x + ray.path.center.x;
-  if (ray.path.inverse) {
-    if (r == 0) { return DiskSurface(); }
-    r = 1 / r;
-  }
-  let q = ray.path.space.y;
-  if (!(r > q * q)) { return DiskSurface(); }
-  let root = sqrt(r - q * q);
-  let g = kerr_geometry_from_direction(ray.path.space, r, ray.path.state.direction, ray.path.chart);
-  let side = select(ray.block.z, 1, ray.block.x == 4);
-  let orbit = disk_orbit(g, root, optical_frame.horizons.x, side);
-  let frequency = disk_frequency(g, orbit, ray.path.constants.xy);
-  if (!(frequency > 0)) { return DiskSurface(); }
-  let tangent = kerr_tangent(ray.path);
-  if (!(disk_speed(g, tangent, orbit, frequency) > 0)) { return DiskSurface(); }
-  return DiskSurface(g, orbit.velocity, tangent.affine, orbit.omega, frequency);
 }
 
 /** Point sample (emitted frequency, radius, source). A zero source means no measurement. */
@@ -99,6 +70,7 @@ fn render_image(@builtin(global_invocation_id) id: vec3u) {
   let pixel = vec2i(id.xy);
   textureStore(arrival_image, pixel, vec4f(0));
   textureStore(transmission_image, pixel, vec4f(0));
+  if (optical_frame.work.z > 0) { time_index = subpixel_index(id.xy) + 1u; }
   let local = normalize(detector_vector(detector_coordinate(id.xy)));
   let g = detector_geometry();
   let launch = detector_ray(g, local);
@@ -160,21 +132,11 @@ fn render_image(@builtin(global_invocation_id) id: vec3u) {
     }
   }
   if (surface.frequency > 0) {
-    let r = surface.geometry.radius;
     let frequency = surface.frequency;
-    let emitter_g = surface.geometry;
-    let emitter = surface.velocity;
-    let omega = surface.omega;
-    var cloud: DiskCloud;
-    if (optical_frame.appearance.z > 0) {
-      let event = ingoing_event(ray.path.space, emitter_g, ray.path.state.radial.z);
-      cloud = disk_cloud(ray.path.space, optical_frame.space.z, r, event.direction.xy, 0, event.time,
-        omega, optical_frame.appearance.z, vec3f(optical_frame.appearance.x, emission_clock(ray.path.delay).xy), vec3f(0));
-    }
-    let temperature = optical_frame.appearance.y * disk_temperature(r)
-      * exp(cloud.log_temperature) * pow(source_light(ray.block), 0.25);
-    let spectrum = source_spectrum(observed_temperature(temperature, frequency));
-    let angular = disk_response(emitter_g, surface.photon, emitter, frequency, screen);
+    let thermal = surface_temperature(ray, surface);
+    let temperature = optical_frame.appearance.y * thermal.x * pow(source_light(ray.block), 0.25);
+    let spectrum = cloud_spectrum(temperature, frequency, thermal.y);
+    let angular = disk_response(surface.geometry, surface.photon, surface.velocity, frequency, screen);
     color = vec4f(spectrum.rgb * angular.x, spectrum.a * f32(angular.x > 0));
     stokes_q = spectrum.rgb * angular.y;
     stokes_u = spectrum.rgb * angular.z;
@@ -184,7 +146,7 @@ fn render_image(@builtin(global_invocation_id) id: vec3u) {
     stokes_q = ray.transfer.q + ray.transfer.transmission * stokes_q;
     stokes_u = ray.transfer.u + ray.transfer.transmission * stokes_u;
   }
-  if (has_plasma()) { color = vec4f(color.rgb * optical_frame.dispersion.x, color.a); }
+  if (has_plasma()) { color = vec4f(color.rgb * optical_frame.times[time_index].medium.x, color.a); }
   store_stokes(pixel, color, stokes_q, stokes_u);
 }
 

@@ -1,35 +1,70 @@
-/** Radial derivative of the positive circular angular velocity Ω = u/(r² + a u). */
-fn disk_shear(r: f32, u: f32, denominator: f32) -> f32 {
-  return (r * r / (2 * u) - 2 * r * u) / (denominator * denominator);
+/**
+ * Shear per log radius r D Ω′ over one cohort, for Ω = √(r−q²)/(r² + a√(r−q²)).
+ * The log derivative avoids both (r² + a√(r−q²))² and r D at large radii.
+ */
+fn disk_log_shear(space: vec2f, r: f32, omega: f32, lifetime: f32) -> f32 {
+  let slope = 0.5 * r / (r - space.y * space.y) - 2;
+  return (lifetime * omega) * (1 - space.x * omega) * slope;
 }
 
-/** Nominal material-coordinate change across a transfer cell, before the vertical warp. */
-fn cloud_span(
-  inner: f32,
-  r: f32,
-  radius: f32,
-  age: f32,
-  omega_derivative: f32,
-  span: vec3f
-) -> vec3f {
-  let radial = 7 * span.x / r;
-  let angular = span.y - (3 * sqrt(inner / r) / r + omega_derivative * age) * span.x;
-  return vec3f(abs(radial), radius * abs(angular), 0.5 * abs(span.z));
+const cloud_pitch = 1.6;
+const cloud_radial_scale = 10.5;
+const cloud_vertical_scale = 0.75;
+
+fn cloud_radius(inner: f32, r: f32) -> f32 {
+  return 6 + cloud_radial_scale * log(r / inner);
 }
 
-/** Opacity and its density-weighted temperature distribution, in logarithmic units. */
 struct DiskCloud {
   log_density: f32,
   corrugation: f32,
   log_temperature: f32,
-  spread: f32,
+  variance: f32,
+}
+
+struct CloudSample {
+  coarse: vec2f,
+  fine: vec2f,
+  lost: f32,
 }
 
 /**
- * Blend two shearing cohorts from a unit ingoing azimuth vector.
- * Span holds dr, dψ − Ω dw and the change in H-normalized height across
- * one cell, all in the ingoing chart. A surface has zero span.
- * Filter in material coordinates, independently of the pixel beam.
+ * The broad pattern rotates at half the orbital rate. Double its phase
+ * for the small advected structures, keeping the meridian periodic.
+ * Extent holds dr in lattice units, fast and slow angular changes, and the vertical span.
+ */
+fn cloud_sample(radial: vec2f, angle: f32, z: f32, extent: vec4f, pixel: f32) -> CloudSample {
+  let turns = round(angle * 0.1591549430918953);
+  let phase = (angle - 6.28125 * turns) - 0.0019353071795864769 * turns;
+  let c = cos(phase);
+  let s = sin(phase);
+  let slow = c * radial + s * vec2f(-radial.y, radial.x);
+  let fast = c * slow + s * vec2f(-slow.y, slow.x);
+  let scale = vec3f(0.1875, 0.1875, 0.25);
+  let size = length(radial);
+  let broad = vec3f(extent.x, size * extent.z, extent.w);
+  let gain = 1 - smoothstep(0.5, 2.0, length(broad * scale));
+  let coarse = gain * field_pair(vec3f(slow, z) * scale);
+  var position = vec3f(fast + 0.85 * coarse, z + 0.6 * coarse.x);
+  var footprint = max(pixel, length(vec3f(extent.x, size * extent.y, extent.w)));
+  var sum = vec2f(0);
+  var weight = 0.5;
+  var lost = 0.0;
+  for (var octave = 0u; octave < 6u; octave++) {
+    let detail = 1 - smoothstep(0.75, 3.0, footprint);
+    if (detail > 0) { sum += weight * detail * field_pair(position); }
+    lost += weight * weight * (1 - detail * detail);
+    position *= 2;
+    footprint *= 2;
+    weight *= 0.72;
+  }
+  return CloudSample(coarse, sum, lost);
+}
+
+/**
+ * Span holds dr, dψ − Ω dw, d(z/H) and dw across one transfer cell, all
+ * in the ingoing chart. A surface has zero span. Pixel is the estimated
+ * angular footprint at the source, zero for direct quadrature.
  */
 fn disk_cloud(
   space: vec2f,
@@ -41,73 +76,52 @@ fn disk_cloud(
   omega: f32,
   strength: f32,
   clock: vec3f,
-  span: vec3f
+  span: vec4f,
+  pixel: f32
 ) -> DiskCloud {
   let lifetime = clock.x;
-  let age = clock.y + time / lifetime;
+  let advance = omega * lifetime;
+  let ratio = advance * 0.1591549430918953; // Ω / Ω(inner)
+  let age = clock.y + time / lifetime + 4 * (1 - ratio);
   let epoch = clock.z + floor(age);
-  let blend = smoothstep(0.0, 1.0, fract(age));
-  let logarithm = log(r / inner);
-  let cohort_age = lifetime * fract(age);
-  // Rotate the meridian directly. Adding the orbital phase to an
-  // unwrapped chart angle would lose the smaller of the two rotations.
-  let angle = vec2f(6 * sqrt(inner / r)) - omega * vec2f(cohort_age, cohort_age - lifetime);
-  // Radius, azimuth and height span independent coordinates; vertical structure is not a radial shift.
-  let annulus = 4 + 7 * logarithm;
-  // Reduce the integer shift before adding height. The coarse warp samples z/4.
+  let u = fract(age);
+  let blend = smoothstep(0.0, 1.0, u);
+  let weights = vec2f(1 - blend, blend);
+  // Stagger renewals in radius. The quadratic phase correction cancels
+  // the gradient of the age offset, so only the local shear remains.
+  let relative = vec2f(u, u - 1);
+  let winding = cloud_pitch * sqrt(inner / r);
+  let angle = winding - 0.5 * advance * (relative + 2 * ratio);
+  let tilt = winding + disk_log_shear(space, r, omega, lifetime) * relative;
+  let fast = span.y - tilt * (span.x / r);
+  let slow = 0.5 * (fast + span.y + omega * span.w);
+  let radial = cloud_radius(inner, r) * azimuth;
   let period = 4 * f32(textureDimensions(structure_field).z);
-  let offsets = (17 * vec2f(epoch, epoch + 1)) % vec2f(period);
-  let radial = annulus * azimuth;
-  let tangent = vec2f(-radial.y, radial.x);
-  // A cohort spans two inner-edge periods. A short split suffices
-  // for the few whole turns of both local pattern angles.
-  let turns = round(angle * 0.1591549430918953);
-  let phase = (angle - 6.28125 * turns) - 0.0019353071795864769 * turns;
-  let cosine = cos(phase);
-  let sine = sin(phase);
-  var position = vec3f(cosine.x * radial + sine.x * tangent, 0.5 * height + offsets.x);
-  var next = vec3f(cosine.y * radial + sine.y * tangent, 0.5 * height + offsets.y);
-  let radial_root = sqrt(r - space.y * space.y);
-  let denominator = r * r + space.x * radial_root;
-  let omega_derivative = disk_shear(r, radial_root, denominator);
-  let extent = cloud_span(inner, r, annulus, cohort_age, omega_derivative, span);
-  let next_extent = cloud_span(inner, r, annulus, cohort_age - lifetime, omega_derivative, span);
-  let large_scale = vec3f(0.18, 0.18, 0.25);
-  let large_weight = 1 - smoothstep(0.5, 2.0, length(extent * large_scale));
-  let next_large_weight = 1 - smoothstep(0.5, 2.0, length(next_extent * large_scale));
-  let warp = large_weight * field_noise(position * large_scale);
-  let next_warp = next_large_weight * field_noise(next * large_scale);
-  let large_cloud = mix(warp, next_warp, blend);
-  position.z += 0.6 * warp;
-  next.z += 0.6 * next_warp;
-  // Filter each cohort by its own pre-warp span across the cell. A retiring
-  // cohort must not change the bandwidth of the surviving one.
-  var footprint = vec2f(length(extent), length(next_extent));
-  var sum = 0.0;
-  var weight = 0.5;
-  var lost = vec2f(0);
-  for (var octave = 0u; octave < 6u; octave++) {
-    let gain = vec2f(1) - smoothstep(vec2f(0.75), vec2f(3), footprint);
-    var value = vec2f(0);
-    if (gain.x > 0) { value.x = field_noise(position); }
-    if (gain.y > 0) { value.y = field_noise(next); }
-    sum += weight * mix(gain.x * value.x, gain.y * value.y, blend);
-    lost += weight * weight * (vec2f(1) - gain * gain);
-    position *= 2;
-    next *= 2;
-    footprint *= 2;
-    weight *= 0.65;
+  let z = (17 * vec2f(epoch, epoch + 1)) % vec2f(period) + cloud_vertical_scale * height;
+  let dr = cloud_radial_scale * span.x / r;
+  // Transport two orthogonal in-plane displacements through each
+  // cohort's radial and angular map at fixed ingoing time, before warp.
+  var blur = vec2f(0);
+  if (pixel > 0) {
+    blur = pixel * sqrt(vec2f(cloud_radial_scale * cloud_radial_scale) + dot(radial, radial) * (1 + tilt * tilt));
   }
-  // Variance of one quintic-interpolated byte lattice is (257/765)(181/231)^3.
-  // Treat the attenuated part as independent Gaussian fluctuations. Weighting
-  // by exp(3 f) shifts their mean by 3σ² before evaluating the thermal spectrum.
-  let fractions = strength * vec2f(1 - blend, blend);
-  let variance = 0.1616112067 * dot(fractions * fractions, lost);
-  let coarse = strength * large_cloud;
-  let fine = strength * sum;
+  let a = cloud_sample(radial, angle.x, z.x, vec4f(dr, fast.x, slow.x, cloud_vertical_scale * span.z), blur.x);
+  let b = cloud_sample(radial, angle.y, z.y, vec4f(dr, fast.y, slow.y, cloud_vertical_scale * span.z), blur.y);
+
+  // Retain the cycle-mean squared weight (26/35) throughout a handoff.
+  // Keep displacement convex to preserve the finite disk support.
+  let amplitude = strength * 0.8618916073713346 / length(weights);
+  let coarse = mix(a.coarse, b.coarse, blend);
+  let fine = amplitude * mix(a.fine, b.fine, blend);
+  let fractions = amplitude * weights;
+  let variance = 0.1616112067 * dot(fractions * fractions, vec2f(a.lost, b.lost));
+  // Approximate omitted red and green octaves by independent Gaussians.
+  // The volume path applies the opacity bias. A surface has no such weighting.
+  let density = 2.4 * (amplitude * coarse.x + fine.x);
+  let heating = amplitude * (0.17 * coarse.y - 0.07 * coarse.x);
   return DiskCloud(
-    3 * (coarse + fine) + 4.5 * variance,
-    coarse,
-    0.18 * coarse + 0.72 * (fine + 3 * variance),
-    0.72 * sqrt(variance));
+    density + 2.88 * variance,
+    strength * coarse.x,
+    heating + 0.4 * fine.x + 0.56 * fine.y,
+    variance);
 }

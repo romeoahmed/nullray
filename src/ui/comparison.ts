@@ -14,7 +14,7 @@ function metrics({ space, prepared, camera }: Scene) {
   const {
     geometry: { point },
     frame,
-    disk,
+    emittingEdge,
     timeOffset,
   } = prepared;
   const [r, t, p] = camera.forward;
@@ -36,7 +36,7 @@ function metrics({ space, prepared, camera }: Scene) {
     ["Outer r+ (M)", roots.kind === "none" ? "—" : decimal(roots.outer, 8)],
     ["Inner r− (M)", roots.kind === "pair" ? decimal(roots.inner, 8) : "—"],
     ["ISCO (M)", orbit],
-    ["Inner edge (M)", decimal(disk.inner)],
+    ["Inner edge (M)", decimal(emittingEdge)],
     ["Observer r (M)", decimal(point.radius)],
     ["Observer θ (°)", decimal((point.inclination * 180) / Math.PI)],
     ["Clock offset (M)", decimal(timeOffset)],
@@ -123,6 +123,10 @@ export function bindComparison(
     );
   }
   function change(key: "spin" | "charge", value: number) {
+    // Closing the dialog can commit the focused number after rollback.
+    if (!dialog.open) {
+      return;
+    }
     const result = createScene(
       { ...original.scene, space: { ...adjusted.space, [key]: value } },
       adjusted,

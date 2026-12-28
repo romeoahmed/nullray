@@ -133,7 +133,11 @@ export async function createOptics(
     (value) => value.dispose(),
   );
   const { dispatch } = index;
-  const disk = buffer(diskProfileSize * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
+  // One temperature table followed by four streamline lanes per radius.
+  const disk = buffer(
+    diskProfileSize * 5 * Float32Array.BYTES_PER_ELEMENT,
+    GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+  );
   const jetTable = buffer(
     jetTableSize ** 2 * Float32Array.BYTES_PER_ELEMENT,
     GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
@@ -152,7 +156,7 @@ export async function createOptics(
   let rasterWidth = 0;
   let rasterHeight = 0;
   // Structured clone changes object identity, but the normalized disk
-  // profile depends only on the geometry and resolved annulus.
+  // profile depends only on the geometry, circular annulus and emitting edge.
   let uploaded: Scene | undefined;
   const spectra = new Map<JetSpectrum["band"], Float32Array<ArrayBuffer>>();
   let activeBand: JetSpectrum["band"] | undefined;
@@ -263,11 +267,16 @@ export async function createOptics(
       !reference &&
       (uploaded?.space.spin !== scene.space.spin ||
         uploaded.space.charge !== scene.space.charge ||
+        uploaded.prepared.emittingEdge !== scene.prepared.emittingEdge ||
         uploaded.prepared.disk.inner !== scene.prepared.disk.inner ||
         uploaded.prepared.disk.outer !== scene.prepared.disk.outer)
     ) {
       uploaded = scene;
-      device.queue.writeBuffer(disk, 0, scene.prepared.disk.temperature);
+      const { temperature, streamlines } = scene.prepared.disk;
+      device.queue.writeBuffer(disk, 0, temperature);
+      if (streamlines) {
+        device.queue.writeBuffer(disk, temperature.byteLength, streamlines);
+      }
     }
     const band = scene.prepared.spectrum?.band;
     if (!reference && band && band !== activeBand) {

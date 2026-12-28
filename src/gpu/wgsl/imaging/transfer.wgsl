@@ -15,7 +15,7 @@ fn kerr_roots() -> KerrRoots {
  * rotating cross section repeat at different periods in the same parameter.
  */
 fn emission_clock(delay: f32) -> vec4f {
-  var clock = optical_frame.clock;
+  var clock = optical_frame.times[time_index].clock;
   if (extremal_mode && delay != 0) {
     let shift = vec2f(delay, 0);
     let lattice = f32(textureDimensions(structure_field).z);
@@ -35,7 +35,7 @@ fn emission_clock(delay: f32) -> vec4f {
 }
 
 fn heating_phase() -> f32 {
-  return optical_frame.plasma.w;
+  return optical_frame.times[time_index].medium.z;
 }
 
 // Color pipelines specialize each source as absent (0) or present (1).
@@ -142,10 +142,19 @@ fn source_spectrum(temperature: f32) -> vec4f {
   return vec4f(vec3f(temperature * correction / 6500), 1);
 }
 
+/**
+ * Unbent radial-distance estimate for one live pixel. It filters material
+ * frequencies only, with no change to ray events or the sampled source.
+ */
+fn disk_pixel(r: f32) -> f32 {
+  if (readout_mode != color_path || optical_frame.work.w == 0) { return 0; }
+  return min(1.0, optical_frame.work.w * abs(optical_frame.position.w - r) / r);
+}
+
 /** Two-point Gaussian quadrature over the unresolved logarithmic temperature. */
-fn cloud_spectrum(temperature: f32, frequency: f32, spread: f32) -> vec4f {
-  if (spread == 0) { return source_spectrum(observed_temperature(temperature, frequency)); }
-  let ratio = exp(spread);
+fn cloud_spectrum(temperature: f32, frequency: f32, variance: f32) -> vec4f {
+  if (variance == 0) { return source_spectrum(observed_temperature(temperature, frequency)); }
+  let ratio = exp(sqrt(0.4736 * variance)); // 0.4² + 0.56²
   let low = source_spectrum(observed_temperature(temperature / ratio, frequency));
   let high = source_spectrum(observed_temperature(temperature * ratio, frequency));
   return vec4f(0.5 * (low.rgb + high.rgb), low.a * high.a);
@@ -201,11 +210,16 @@ fn disk_atmosphere(mu: f32) -> vec2f {
   return mix(atmosphere_table[lower].xy, atmosphere_table[lower + 1u].xy, coordinate - f32(lower));
 }
 
+/** N circular temperatures followed by N streamline records of four scalars. */
+fn disk_profile_size() -> u32 {
+  return arrayLength(&disk_profile) / 5u;
+}
+
 /** Sample the prepared disk temperature profile in logarithmic radius; the table has at least two entries. */
 fn disk_temperature(r: f32) -> f32 {
-  let count = arrayLength(&disk_profile);
-  // Invert the squared log-radius grid used by the zero-torque quadrature.
-  let coordinate = sqrt(clamp(log(r / optical_frame.space.z) / log(optical_frame.space.w / optical_frame.space.z), 0.0, 1.0)) * f32(count - 1u);
+  let count = disk_profile_size();
+  // Invert the squared log-radius grid used by the circular flux quadrature.
+  let coordinate = sqrt(clamp(log(r / optical_frame.disk.y) / log(optical_frame.space.w / optical_frame.disk.y), 0.0, 1.0)) * f32(count - 1u);
   let lower = min(u32(coordinate), count - 2u);
   return mix(disk_profile[lower], disk_profile[lower + 1u], coordinate - f32(lower));
 }

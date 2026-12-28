@@ -1,19 +1,20 @@
 import { expect } from "vitest";
 
-import { createOptics } from "../../src/gpu/optics/engine.ts";
+import type { Optics } from "../../src/gpu/optics/engine.ts";
 import { initialAppearance } from "../../src/scene/appearance.ts";
 import type { SourceAppearance } from "../../src/scene/appearance.ts";
 import { initialJet } from "../../src/scene/jet.ts";
 import { createScene } from "../../src/scene/scene.ts";
 import type { SceneInput } from "../../src/scene/scene.ts";
-import { readPixels, test } from "../support/gpu.ts";
+import { readPixels, test } from "./compute.ts";
 
 type Pixel = readonly [x: number, y: number];
 type Setup = SceneInput & Pick<SourceAppearance, "diskThickness" | "diskOpticalDepth">;
 
 /** Replay the detector coordinates from 868ffac. Only the readback uses tile-local indices. */
-async function observation(
+function observation(
   device: GPUDevice,
+  optics: Optics,
   rasterWidth: number,
   rasterHeight: number,
   pixels: readonly Pixel[],
@@ -46,9 +47,7 @@ async function observation(
     traceWidth: width,
     traceHeight: height,
   };
-  const optics = await createOptics(device, { catalogue: [] });
   return {
-    [Symbol.dispose]: () => optics.dispose(),
     inspect: ([i, j]: Pixel) => optics.inspect([(i + 0.5) / rasterWidth, (j + 0.5) / rasterHeight]),
     async render(otherUniverses = 0) {
       const encoder = device.createCommandEncoder();
@@ -78,6 +77,7 @@ async function observation(
 
 test("an inner turn reaches the next exterior and only its disk can light the shadow", async ({
   device,
+  optics,
 }) => {
   // Unprojected radial steps once put a turn between the horizons, reflecting
   // these rays into the original illuminated exterior.
@@ -86,10 +86,10 @@ test("an inner turn reaches the next exterior and only its disk can light the sh
     [618, 336],
   ] as const;
   const pixels = [...throughDisk, [620, 336], [650, 269], [640, 340]] as const;
-  using view = await observation(device, 1280, 720, pixels, {
+  const view = observation(device, optics, 1280, 720, pixels, {
     space: { spin: 0.7, charge: 0 },
     observer: { radius: 55, inclination: 1.18, azimuth: 1.45, fieldOfView: 0.64 },
-    disk: { inner: 4, outer: 18, accretionRate: null },
+    disk: { inner: 4, outer: 18, model: "prescribed" },
     diskThickness: 0.045,
     diskOpticalDepth: 0.75,
   });
@@ -111,6 +111,7 @@ test("an inner turn reaches the next exterior and only its disk can light the sh
 
 test("material clipping retains foreground light before an empty asymptotic tail", async ({
   device,
+  optics,
 }) => {
   // Marching the empty inverse-radius tail once stalled and lost the entire foreground.
   const pixels = [
@@ -118,10 +119,10 @@ test("material clipping retains foreground light before an empty asymptotic tail
     [78, 54],
     [85, 55],
   ] as const;
-  using view = await observation(device, 192, 108, pixels, {
+  const view = observation(device, optics, 192, 108, pixels, {
     space: { spin: 0.85, charge: 0 },
     observer: { radius: 85, inclination: 1.05, azimuth: 1.45, fieldOfView: 0.85 },
-    disk: { inner: 3.3, outer: 36, accretionRate: null },
+    disk: { inner: 3.3, outer: 36, model: "prescribed" },
     diskThickness: 0.06,
     diskOpticalDepth: 1.2,
     jet: { ...initialJet, gammaMin: 1600, density: 2e6, openingAngle: 0.055 },

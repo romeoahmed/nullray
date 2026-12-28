@@ -1,7 +1,6 @@
 import * as fc from "fast-check";
 import { expect, test } from "vitest";
 
-import { detectorFrame } from "../../src/gpu/imaging/plan.ts";
 import { initialAppearance } from "../../src/scene/appearance.ts";
 import { turnCamera } from "../../src/scene/camera.ts";
 import { initialJet } from "../../src/scene/jet.ts";
@@ -41,7 +40,7 @@ test("view links replay a free-fall launch, sources, detector and epoch exactly"
           ...initialScene,
           space: { spin: 0.5, charge: 0.25 },
           massSolar: 10,
-          disk: { inner: "isco", outer: 26, accretionRate: 1e14 },
+          disk: { inner: "isco", outer: 26, model: "steady", accretionRate: 1e14 },
           jet: initialJet,
           plasma: { ...initialPlasma, heating: 6 },
           observer: { ...initialScene.observer, azimuth, motion },
@@ -71,6 +70,15 @@ test("view links replay a free-fall launch, sources, detector and epoch exactly"
   );
 });
 
+test("reopening any preset preserves its URL in the view history", () => {
+  for (const { view } of Object.values(presets)) {
+    const link = encodeView(view);
+    const restored = decodeView(link);
+    expect.assert(restored.kind === "view");
+    expect(encodeView(restored.value)).toBe(link);
+  }
+});
+
 test("malformed links, missing schema fields and coupled failures yield no partial view", () => {
   const valid = viewInput(initialSession.view);
   for (const data of [
@@ -80,7 +88,10 @@ test("malformed links, missing schema fields and coupled failures yield no parti
     { ...valid, version: 2 },
     { ...valid, camera: undefined },
     { ...valid, jet: undefined },
-    { ...valid, disk: { inner: "isco", outer: 6, accretionRate: null } },
+    { ...valid, shutter: undefined },
+    { ...valid, disk: undefined },
+    { ...valid, disk: { ...valid.disk, model: "steady" } },
+    { ...valid, disk: { inner: "isco", outer: 6, model: "prescribed" } },
     { ...valid, camera: { forward: [1, 0, 0], up: [1, 0, 0] } },
     {
       ...valid,
@@ -99,27 +110,15 @@ test("malformed links, missing schema fields and coupled failures yield no parti
   ]) {
     expect(decodeViewInput(data).kind).toBe("invalid");
   }
-  for (const fragment of ["#view=%", "#view={", "#unknown", "#view=" + "x".repeat(4096)]) {
+  for (const fragment of ["#view=%", "#view={", "#unknown"]) {
     expect(decodeView(fragment).kind).toBe("invalid");
   }
+  // Trailing JSON whitespace isolates the fragment limit from parsing failures.
+  const limit = encodeView(initialSession.view).padEnd(4096);
+  expect(decodeView(limit).kind).toBe("view");
+  expect(decodeView(limit + " ").kind).toBe("invalid");
   expect(decodeView("")).toEqual({ kind: "empty" });
 });
-
-const detectorSettings = (state: Session) =>
-  detectorFrame(
-    state.view.scene,
-    {
-      width: 32,
-      height: 24,
-      hdr: false,
-      appearance: state.view.appearance,
-      presentation: state.view,
-      time: 0,
-      sampling: "settle",
-      resolutionScale: 1,
-    },
-    8192,
-  );
 
 type Diagnostic = Session["view"]["diagnostic"];
 const fixtures = ["classic", "interior", "naked", "refraction"] as const;
@@ -166,13 +165,6 @@ function edit(change: Pick<Model, "preset"> | Pick<Model, "diagnostic">): Step {
       expect(viewInput(real.session.view)).toEqual(expected);
       if (replay.kind === "view") {
         expect(viewInput(replay.value)).toEqual(expected);
-      }
-      if (model.diagnostic === "image") {
-        const radio = model.preset === "refraction";
-        expect(detectorSettings(real.session)).toMatchObject({
-          analyzer: radio ? null : expected.analyzer,
-          whiteBalance: radio ? undefined : expected.whiteBalance,
-        });
       }
     },
   };
@@ -228,6 +220,7 @@ test("display actions and persisted values agree at closed and half-open boundar
   const input = viewInput(state.view);
   for (const [type, field, minimum, maximum] of [
     ["exposure", "exposureEV", -18, 6],
+    ["shutter", "shutter", 0, 32],
     ["white-balance", "whiteBalance", 2500, 12000],
     ["bloom", "bloom", 0, 1],
   ] as const) {

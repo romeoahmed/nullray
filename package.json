@@ -24,8 +24,8 @@
     "bench:observation": "vitest bench --run --project browser"
   },
   "dependencies": {
-    "@fontsource-variable/geist": "^6.0.0",
-    "@fontsource-variable/geist-mono": "^6.0.0",
+    "@fontsource-variable/geist": "^6.0.1",
+    "@fontsource-variable/geist-mono": "^6.0.1",
     "lucide": "^1.96.0"
   },
   "devDependencies": {

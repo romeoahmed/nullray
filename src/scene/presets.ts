@@ -20,7 +20,9 @@ function preset(
   description: string,
   input: SceneInput,
   appearance: Partial<SourceAppearance> = {},
-  display: Partial<Pick<SavedView, "exposureEV" | "whiteBalance" | "bloom" | "diagnostic">> = {},
+  display: Partial<
+    Pick<SavedView, "exposureEV" | "whiteBalance" | "bloom" | "diagnostic" | "time" | "shutter">
+  > = {},
 ): Preset {
   const scene = createScene(input);
   if (!scene.ok) {
@@ -33,7 +35,14 @@ function preset(
   return {
     name,
     description,
-    view: { ...initialView, ...display, scene: scene.value, appearance: light.value },
+    view: {
+      ...initialView,
+      time: 0,
+      whiteBalance: 5500,
+      ...display,
+      scene: scene.value,
+      appearance: light.value,
+    },
   };
 }
 
@@ -45,18 +54,18 @@ export const presets = {
     view: initialView,
   },
   blue: preset(
-    "Blue accretion flow",
-    "A hotter disk with luminous polar jets",
+    "Blue jets",
+    "A warm Kerr disk cuts across two blue jets",
     {
       ...initialScene,
-      space: { spin: 0.7, charge: 0 },
-      disk: { inner: 4, outer: 30, accretionRate: null },
-      jet: { ...initialJet, outer: 70, gammaMin: 1600, density: 8e3, openingAngle: 0.1 },
-      observer: { ...initialScene.observer, radius: 65, inclination: 1.08, fieldOfView: 0.85 },
-      camera: { forward: [-1, 0, 0], up: [0, -Math.cos(-0.45), Math.sin(-0.45)] },
+      space: { spin: 0.6, charge: 0 },
+      disk: { inner: "isco", outer: 34, model: "prescribed" },
+      jet: { ...initialJet, outer: 70, gammaMin: 1600, density: 750, openingAngle: 0.121 },
+      observer: { ...initialScene.observer, inclination: 1.13, fieldOfView: 0.52 },
+      camera: { forward: [-1, 0, 0], up: [0, -Math.cos(0.56), -Math.sin(0.56)] },
     },
-    { diskTemperature: 10500, diskThickness: 0.035, diskOpticalDepth: 0.18, skyBrightness: 0.7 },
-    { exposureEV: -0.4, whiteBalance: 3500, bloom: 0.12 },
+    { diskTemperature: 3110, diskThickness: 0.018, diskOpticalDepth: 0.6, skyBrightness: 0.012 },
+    { time: 67, exposureEV: 5.4, whiteBalance: 4400, bloom: 0.13 },
   ),
   jets: preset(
     "Relativistic jets",
@@ -110,10 +119,39 @@ export const presets = {
       space: { spin: 0.5, charge: 0.25 },
       observer: { ...initialScene.observer, inclination: 1.48, fieldOfView: 0.56 },
       massSolar: 1e10,
-      disk: { inner: "isco", outer: 24, accretionRate: 1e22 },
+      disk: { inner: "isco", outer: 24, model: "steady", accretionRate: 1e22 },
     },
     { skyBrightness: 0.3 },
     { exposureEV: -0.8, whiteBalance: 5500, bloom: 0.06 },
+  ),
+  plunge: preset(
+    "Inside the ISCO",
+    "See the orbital flow turn inward",
+    {
+      space: { spin: 0.55, charge: 0 },
+      observer: { ...initialScene.observer, inclination: 1.06, fieldOfView: 0.26 },
+      camera: { forward: [-1, 0, 0], up: [0, -Math.cos(0.3), Math.sin(0.3)] },
+      disk: { model: "plunge", inner: "isco", outer: 48 },
+    },
+    { diskTemperature: 4800, diskStructure: 0.75, skyBrightness: 0.01 },
+    { time: 12, exposureEV: 2.5, shutter: 1.25, whiteBalance: 8000, bloom: 0.08 },
+  ),
+  echo: preset(
+    "Light echo",
+    "Move from 143 to 148 M to see one flare twice",
+    {
+      space: { spin: 0, charge: 0 },
+      observer: {
+        radius: 65,
+        inclination: (7 * Math.PI) / 18,
+        azimuth: 0,
+        fieldOfView: 0.36,
+        motion: { kind: "static" },
+      },
+      disk: { model: "flare", inner: 6.5, outer: 9.5 },
+    },
+    { diskTemperature: 8500, skyBrightness: 0.002 },
+    { time: 143.07563, exposureEV: 2.5, whiteBalance: 6800, bloom: 0.1 },
   ),
   shadow: preset(
     "Capture boundary",

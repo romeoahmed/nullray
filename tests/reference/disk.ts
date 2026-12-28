@@ -27,6 +27,39 @@ export function kerrFlux(a: number, inner: number, r: number): number {
   return (3 * integral) / (8 * Math.PI * x ** 4 * (x ** 3 - 3 * x + 2 * a));
 }
 
+/**
+ * Direct Boyer–Lindquist contraction for an equatorial Kerr inflow.
+ * Take A = L − aE from the circular branch, then normalize the velocity
+ * with the prescribed inward drift. The test transforms it to each chart.
+ */
+export function* inflowRays(a: number, edge: number, r: number, drift: number) {
+  const orbit = Math.max(r, edge);
+  const angular = (Math.sqrt(orbit) - a) / Math.sqrt(1 - 3 / orbit + (2 * a) / orbit ** 1.5);
+  const delta = r * (r - 2) + a * a;
+  const x = edge / r;
+  const radial =
+    -Math.sqrt(2 / (3 * edge)) * (x > 1 ? (x - 1) ** 1.5 + drift : drift * Math.sqrt(x));
+  const clock = Math.sqrt((r ** 2 + angular ** 2 + (r ** 2 * radial) ** 2 / delta) / delta);
+  const phi = (angular + a * clock) / r ** 2;
+  const time = clock + a * phi;
+  for (const [e, l] of [
+    [1, 1],
+    [1, -1],
+    [0, -2],
+    [-0.01, -2],
+  ] as const) {
+    const b = l - a * e;
+    const p = r * r * e - a * b;
+    const potential = p * p - delta * (b * b + 0.25);
+    if (p > 0 && potential > 0) {
+      for (const speed of [-Math.sqrt(potential), Math.sqrt(potential)]) {
+        const frequency = e * time - l * phi - (speed * radial) / delta;
+        yield { time, radial, phi, delta, e, l, speed, frequency };
+      }
+    }
+  }
+}
+
 /** Schwarzschild annulus at 6–14 M with H/r = 0.04 at its widest point. */
 function smoothColumn(cells: number, depth: number) {
   // Locate both independent spatial normalizations on a uniform radial grid.

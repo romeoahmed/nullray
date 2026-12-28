@@ -1,3 +1,4 @@
+import { chartPrimitives } from "../physics/atlas.ts";
 import type { RayPath, RayPoint } from "../physics/ray-path.ts";
 import type { RenderEvent } from "../runtime/protocol.ts";
 import type { Scene } from "../scene/scene.ts";
@@ -58,7 +59,7 @@ function blockSequence(points: readonly RayPoint[]) {
   return details;
 }
 
-function readings({ path, time, point }: Extract<Selection, { type: "ray-path" }>) {
+function readings({ path, time, point }: Extract<Selection, { type: "ray-path" }>, scene: Scene) {
   const { frequency, transmission, points, equatorialCrossings, kind } = path;
   const last = points.at(-1);
   const prefix = kind === "unresolved" || kind === "source-free";
@@ -73,6 +74,17 @@ function readings({ path, time, point }: Extract<Selection, { type: "ray-path" }
     values.push(["Frequency shift", `${decimal(frequency.shift, 6)}×`]);
     if (frequency.source !== "sky") {
       values.push(["Source radius", `${decimal(frequency.radius, 6)} M`]);
+    }
+  }
+  if (last && kind === "surface") {
+    // The frequency readout may refer to foreground material on this ray.
+    if (last.chart === "ingoing") {
+      values.push(["Surface time w", `${decimal(last.time, 6)} M`]);
+    } else if (last.chart === "outgoing") {
+      const shift = chartPrimitives(scene.space, last.radius);
+      if (shift) {
+        values.push(["Surface time w", `${decimal(last.time + 2 * shift[1], 6)} M`]);
+      }
     }
   }
   values.push(["Transmission", kind === "opacity" ? "Rounded to zero" : decimal(transmission, 5)]);
@@ -255,7 +267,7 @@ export function bindInspector(
       }
       const { path } = event;
       drawTopology(map, scene, path);
-      reading.replaceChildren(...readings(event));
+      reading.replaceChildren(...readings(event, scene));
       const source = path.frequency?.source;
       status.textContent =
         source === "disk" || source === "jet"

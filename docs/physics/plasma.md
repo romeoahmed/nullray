@@ -141,7 +141,7 @@ A volume cell of backward affine width $d\ell$ covers rest-frame distance $ds_e=
 
 For optically thin emission the occupation-normalized source per unit affine length is $j_{\nu,e}/(\varepsilon_e^2\mathfrak n_e)$. Nullray prescribes a factor $\mathfrak n_e$ in the local emissivity, motivated by the transverse [density of states in cold plasma](https://arxiv.org/pdf/2110.10539). It cancels the reciprocal index before evaluation. This is a modeling choice.
 
-The [synchrotron spectrum](emission.md#prescribed-jets) also includes high-harmonic Razin suppression. At electron Lorentz factor $\gamma$, replace the pitch kernel $F(v)$ by
+The radio [synchrotron spectrum](emission.md#synchrotron-spectrum) uses electron index 3 throughout and includes high-harmonic Razin suppression. At electron Lorentz factor $\gamma$, replace the pitch kernel $F(v)$ by
 
 $$
 f_R F(v/f_R^3),\qquad f_R=(1+\gamma^2\chi/\varepsilon_e^2)^{-1/2}.

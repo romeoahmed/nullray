@@ -4,6 +4,36 @@ fn jet_visible(row: u32) -> vec3f {
   return vec3f(jet_table[i], jet_table[i + 1u], jet_table[i + 2u]);
 }
 
+/** The second half contains the p = 4 moment at the same normalization as p = 3. */
+fn jet_shape(log_x: f32, count: u32, cooled: bool) -> vec3f {
+  let first = select(0u, count, cooled);
+  if (log_x <= -10) { return jet_visible(first) * exp((log_x + 10) / 3); }
+  if (log_x >= 4) {
+    return jet_visible(first + count - 1u) * exp((4 - log_x) * select(1.0, 1.5, cooled));
+  }
+  let coordinate = (log_x + 10) / 14 * f32(count - 1u);
+  let lower = min(u32(coordinate), count - 2u);
+  let i = first + lower;
+  return mix(jet_visible(i), jet_visible(i + 1u), coordinate - f32(lower));
+}
+
+/**
+ * Continuous injection with a cooling break after one local width of
+ * light travel. q = γ_min/γ_break ≤ 1. Keep the local electron count fixed.
+ */
+fn cooled_spectrum(log_x: f32, log_q: f32, count: u32) -> vec3f {
+  let log_y = log_x + 2 * log_q;
+  let q2 = exp(2 * log_q);
+  let norm = 1 - q2 / 3;
+  // Above the break both p = 3 tails cancel. Use the p = 4 tail directly.
+  if (log_y >= 4) {
+    return jet_visible(2u * count - 1u) * (exp(1.5 * (4 - log_x) - log_q) / norm);
+  }
+  if (log_q == 0) { return 1.5 * jet_shape(log_x, count, true); }
+  let lost = jet_shape(log_y, count, false) - jet_shape(log_y, count, true);
+  return (jet_shape(log_x, count, false) - q2 * lost) / norm;
+}
+
 /** Logarithm of the regularized electron integral, interpolated in (X,Y). */
 fn jet_radio(xy: vec2f, count: u32) -> f32 {
   let position = xy * (f32(count - 1u) / 5);
@@ -16,11 +46,11 @@ fn jet_radio(xy: vec2f, count: u32) -> f32 {
 }
 
 /**
- * Isotropic p = 3 synchrotron source, per unit affine distance. In plasma
+ * Isotropic synchrotron source, per unit affine distance. In plasma
  * the prescribed transverse state density n cancels the 1/n in transfer.
  * Keep the exponential tail in logs through the dimensional normalization.
  */
-fn jet_emissivity(spectrum: vec4f, frequency: f32, density: f32, cutoff: f32, plasma: bool) -> vec3f {
+fn jet_emissivity(spectrum: vec4f, frequency: f32, density: f32, width: f32, cutoff: f32, plasma: bool) -> vec3f {
   let count = u32(spectrum.w);
   let log_frequency = log(frequency);
   let log_density = log(density);
@@ -41,9 +71,6 @@ fn jet_emissivity(spectrum: vec4f, frequency: f32, density: f32, cutoff: f32, pl
   }
 
   let scale = spectrum.y * density * sqrt(density) / (frequency * frequency);
-  if (logarithm <= -10) { return jet_visible(0u) * (scale * exp((logarithm + 10) / 3)); }
-  if (logarithm >= 10) { return jet_visible(count - 1u) * (scale * exp(10 - logarithm)); }
-  let coordinate = (logarithm + 10) / 20 * f32(count - 1u);
-  let index = min(u32(coordinate), count - 2u);
-  return scale * mix(jet_visible(index), jet_visible(index + 1u), coordinate - f32(index));
+  let log_q = min(0.0, spectrum.z + log_density + log(width));
+  return scale * cooled_spectrum(logarithm, log_q, count);
 }

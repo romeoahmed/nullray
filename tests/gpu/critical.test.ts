@@ -1,6 +1,5 @@
 import { expect, test } from "vitest";
 
-import { createOptics } from "../../src/gpu/optics/engine.ts";
 import { plasmaFrequencySquared } from "../../src/physics/plasma.ts";
 import { initialAppearance } from "../../src/scene/appearance.ts";
 import { initialCamera, projectDirection, turnCamera } from "../../src/scene/camera.ts";
@@ -21,7 +20,7 @@ import { geodesics, orbitInput } from "./geodesics.ts";
 // extremal RN, F = 1 − 16 x²(1−x)² has a double root. In the plasma
 // case H = r³/(r−2) − 100 r²/(r²+64) has H(4) = 12, H′(4) = 0.
 // Neither critical ray can leave the interval in finite Mino time.
-test.each([
+test.for([
   {
     a: 0.83,
     q: 0.4,
@@ -149,7 +148,7 @@ test.each([
 
 gpuTest(
   "a radially boosted detector resolves both sides of the aberrated shadow",
-  async ({ device }) => {
+  async ({ device, optics }) => {
     // With the original relative cancellation test, 13 pixels stalled on
     // entering the compensated projection. No center is within 0.018 px of the limb.
     const radius = 8,
@@ -172,10 +171,6 @@ gpuTest(
     if (!scene.ok) {
       throw new Error(scene.error);
     }
-    using owned = new DisposableStack();
-    const optics = owned.adopt(await createOptics(device, { catalogue: [] }), (value) =>
-      value.dispose(),
-    );
     const encoder = device.createCommandEncoder();
     const image = optics.encode(encoder, scene.value, width, height, {
       view: "shadow",
@@ -233,18 +228,14 @@ gpuTest.for([
   "returning ray resolves the $outer M rim, frequency and ingoing time",
   async (
     { space, inclination, fieldOfView, pixel, interval, outer, smaller, radiusTolerance },
-    { device },
+    { device, optics },
   ) => {
-    using owned = new DisposableStack();
-    const optics = owned.adopt(await createOptics(device, { catalogue: [] }), (value) =>
-      value.dispose(),
-    );
     const trace = async (rim: number) => {
       const scene = createScene({
         space,
         observer: { radius: 65, inclination, azimuth: 1.45, fieldOfView },
         camera: { forward: [-1, 0, 0], up: [0, -Math.cos(0.16), Math.sin(0.16)] },
-        disk: { inner: 6, outer: rim, accretionRate: null },
+        disk: { inner: 6, outer: rim, model: "prescribed" },
       });
       if (!scene.ok) {
         throw new Error(scene.error);
@@ -283,7 +274,7 @@ gpuTest.for([
 
 gpuTest(
   "a tangent plasma launch keeps the critical ray between escape and capture",
-  async ({ device }) => {
+  async ({ device, optics }) => {
     // At a static detector at r=4, E²=1/2. Scale the circular solution
     // above by 1/2 so that K=6 and the local frequency is unity.
     const scene = createScene({
@@ -302,13 +293,11 @@ gpuTest(
         heating: 0,
       },
       camera: { forward: [0, 0, -1], up: [0, -1, 0] },
-      disk: { inner: 76, outer: 95, accretionRate: null },
+      disk: { inner: 76, outer: 95, model: "prescribed" },
     });
     if (!scene.ok) {
       throw new Error(scene.error);
     }
-    using owned = new DisposableStack();
-    const optics = owned.adopt(await createOptics(device), (value) => value.dispose());
     const command = device.createCommandEncoder();
     const image = optics.encode(command, scene.value, 3, 1, {
       time: 0,
@@ -326,9 +315,7 @@ gpuTest(
 
 gpuTest(
   "vacuum capture pixels straddle the finite-distance critical curve along its projected normal",
-  async ({ device }) => {
-    using owned = new DisposableStack();
-    const optics = owned.adopt(await createOptics(device), (value) => value.dispose());
+  async ({ device, optics }) => {
     const observer = {
       radius: 65,
       inclination: 0,
@@ -453,14 +440,19 @@ gpuTest(
           ]);
         }
       }
+      if (input.space.spin === 0.96) {
+        // Inspect the unjittered center of the near-extremal charged scene.
+        // oxlint-disable-next-line no-await-in-loop
+        const path = await optics.inspect();
+        expect(path.kind).toBe("horizon");
+        expect(path.frequency).toBeNull();
+        const { spin, charge } = scene.value.space;
+        expect(path.points.at(-1)?.radius).toBeCloseTo(
+          1 + Math.sqrt(1 - spin ** 2 - charge ** 2),
+          6,
+        );
+      }
     }
-    const path = await optics.inspect();
-    expect(path.kind).toBe("horizon");
-    expect(path.frequency).toBeNull();
-    expect(path.points.at(-1)?.radius).toBeCloseTo(
-      1 + Math.sqrt(1 - Math.fround(0.96) ** 2 - Math.fround(0.28) ** 2),
-      6,
-    );
   },
 );
 
@@ -489,7 +481,7 @@ gpuTest.for([
   },
 ] as const)(
   "$name preserves the interior side, longitude and chart time",
-  async ({ space, offsets, angleTolerance, timeTolerance }, { device }) => {
+  async ({ space, offsets, angleTolerance, timeTolerance }, { device, optics }) => {
     const radius = 8;
     const scene = createScene({
       space,
@@ -501,15 +493,11 @@ gpuTest.for([
         fieldOfView: 1,
         motion: { kind: "static" },
       },
-      disk: { inner: 12, outer: 24, accretionRate: null },
+      disk: { inner: 12, outer: 24, model: "prescribed" },
     });
     if (!scene.ok) {
       throw new Error(scene.error);
     }
-    using owned = new DisposableStack();
-    const optics = owned.adopt(await createOptics(device, { catalogue: [] }), (value) =>
-      value.dispose(),
-    );
     const encoder = device.createCommandEncoder();
     optics.encode(encoder, scene.value, 1, 1, {
       view: "vacuum",
@@ -552,11 +540,9 @@ gpuTest.for([
 
 gpuTest(
   "near-critical extremal rays retain longitude and chart time across either turn",
-  async ({ device }) => {
+  async ({ device, optics }) => {
     // A 1280×720 Classic exposure at a=1 stalled on (538,333), Halton 8,
     // and (538,339), Halton 15. Reduce to the equator for direct quadrature.
-    using owned = new DisposableStack();
-    const optics = owned.adopt(await createOptics(device), (value) => value.dispose());
     const radius = 8;
     for (const spin of [-1, 1]) {
       const result = createScene({

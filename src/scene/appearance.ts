@@ -65,12 +65,12 @@ export function createAppearance(input: unknown): Result<SourceAppearance> {
 }
 
 const initial = createAppearance({
-  diskTemperature: 3000,
+  diskTemperature: 3100,
   diskStructure: 1,
-  diskThickness: 0.018,
-  diskOpticalDepth: 1.2,
+  diskThickness: 0.015,
+  diskOpticalDepth: 0.86,
   otherUniverses: 0,
-  skyBrightness: 0.003,
+  skyBrightness: 0.0011,
 });
 if (!initial.ok) {
   throw new Error(initial.error);

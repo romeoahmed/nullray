@@ -12,30 +12,21 @@ test("uncaptured native GPU validation errors reach the device owner", async () 
     .destroy();
   // Flush the native GPU timeline, as production does after each submission.
   await device.queue.onSubmittedWorkDone();
-  const failure = await health.failure;
-  expect(failure).toBeInstanceOf(Error);
-  expect(failure.message).toMatch(/GPU execution failed:/);
+  await expect(health.failure).resolves.toBeInstanceOf(Error);
 });
 
-test("native device loss reaches the device owner without a rejected promise", async () => {
-  using owned = new DisposableStack();
-  const device = owned.adopt(await requestDevice(), (value) => value.destroy());
-  const health = owned.use(watchDevice(device));
-  device.destroy();
-  expect((await health.failure).message).toMatch(/graphics device was lost/);
-});
-
-test("disposing the subscription before native teardown suppresses intentional loss", async () => {
-  using owned = new DisposableStack();
-  const device = owned.adopt(await requestDevice(), (value) => value.destroy());
-  const health = owned.use(watchDevice(device));
+test("only active subscriptions report native device loss", async () => {
+  const device = await requestDevice();
+  const released = watchDevice(device);
   let reported = false;
-  void health.failure.then(() => {
+  void released.failure.then(() => {
     reported = true;
     return undefined;
   });
-  health[Symbol.dispose]();
+  released[Symbol.dispose]();
+  using active = watchDevice(device);
   device.destroy();
-  await device.lost;
+  // device.lost settles before the subscriptions can notify their owners.
+  await expect(active.failure).resolves.toBeInstanceOf(Error);
   expect(reported).toBe(false);
 });

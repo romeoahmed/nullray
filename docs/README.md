@@ -3,10 +3,11 @@
 ## Observe
 
 - [Run Nullray](../README.md#get-started) and [follow a ray](first-observation.md). Compare a bright arc with the center of the image, then export a photograph.
+- [Follow a light echo](design/experience.md#follow-a-light-echo) to see when light from one flare arrives on different paths.
 - [Controls and diagnostics](design/experience.md) explain navigation, false colors and the difference between camera motion and observer motion.
-- [Coverage](validation/coverage.md) maps each claim to executable evidence and lists the limits.
+- [Coverage](validation/coverage.md) lists what the tests establish and where the model has limits.
 
-[Compare two geometries](design/experience.md#edit-and-compare) with a [vacuum critical curve](physics/spacetime.md#vacuum-critical-curve), or [open a recorded photograph](first-observation.md#keep-the-observation).
+[Compare two geometries](design/experience.md#compare-geometries) with a [vacuum critical curve](physics/spacetime.md#vacuum-critical-curve), or [open a recorded photograph](first-observation.md#keep-the-observation).
 
 ## Understand the image
 

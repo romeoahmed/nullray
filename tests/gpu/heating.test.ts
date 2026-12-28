@@ -1,6 +1,5 @@
 import { expect, test } from "vitest";
 
-import { createOptics } from "../../src/gpu/optics/engine.ts";
 import { opticalSource } from "../../src/gpu/optics/shaders.ts";
 import mediumSource from "../../src/gpu/wgsl/geodesics/medium.wgsl?raw";
 import { kerrMetric } from "../../src/physics/geometry.ts";
@@ -153,7 +152,7 @@ test("heated-plasma force and torque match derivatives at fixed BL coordinates",
 
 gpuTest(
   "the image and inspector launch just above cutoff at the coldest phase",
-  async ({ device }) => {
+  async ({ device, optics }) => {
     // Static Schwarzschild detector. At the trough the radial amplitude
     // is one f32 step below r²+r₀². Re-evaluating χ per pixel rounded it to 1.
     const r = 11.875;
@@ -161,8 +160,6 @@ gpuTest(
     const s = (r - 10) / 20;
     const frequency = Math.fround(1.5 / 10 ** 1.5);
     const tortoise = r + 2 * Math.log(r - 2);
-    using owned = new DisposableStack();
-    const optics = owned.adopt(await createOptics(device), (v) => v.dispose());
     const check = async (chart: "ingoing" | "outgoing", peak: 0 | 1) => {
       const scene = createScene({
         space: { spin: 0, charge: 0 },
@@ -174,7 +171,7 @@ gpuTest(
           fieldOfView: 1,
           motion: { kind: "static" },
         },
-        disk: { inner: 6, outer: 9, accretionRate: null },
+        disk: { inner: 6, outer: 9, model: "prescribed" },
         camera: { forward: [0, -1, 0], up: [1, 0, 0] },
         plasma: {
           ...initialPlasma,
@@ -211,9 +208,7 @@ gpuTest(
 
 gpuTest(
   "heated transits and a radial turn preserve helical energy and reach the BL exit",
-  async ({ device }) => {
-    using owned = new DisposableStack();
-    const optics = owned.adopt(await createOptics(device), (v) => v.dispose());
+  async ({ device, optics }) => {
     const plasma = { ...initialPlasma, heating: 4 };
     const profile = plasmaProfile(plasma);
     const heat = heatingProfile(plasma);
@@ -232,7 +227,7 @@ gpuTest(
           chart,
           motion: { kind: "regular" },
         },
-        disk: { inner: 6, outer: 14, accretionRate: null },
+        disk: { inner: 6, outer: 14, model: "prescribed" },
         camera: { forward: [outward ? 1 : -1, -0.08, 0.04], up: [0, -1, 0] },
         plasma,
       });

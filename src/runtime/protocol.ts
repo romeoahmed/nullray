@@ -30,7 +30,7 @@ export type RenderRequest =
       readonly visible: boolean;
       readonly width: number;
       readonly height: number;
-      /** A restore starts a new emission epoch; ordinary controls retain the worker clock. */
+      /** Set the detector epoch in M. Ordinary edits retain the worker clock. */
       readonly time?: number;
     }
   | { readonly type: "tick" | "export"; readonly revision: number }
@@ -40,15 +40,15 @@ export type RenderRequest =
       readonly selection: number;
       readonly point: readonly [number, number];
     }
-  | { readonly type: "retry" | "dispose" };
+  | { readonly type: "retry"; readonly time: number }
+  | { readonly type: "dispose" };
 
 /**
  * Completion feedback for one intent revision after submitted GPU work settles.
  *
  * @remarks
- * Width/height describe the actual raster, not requested native dimensions.
- * Time is the source epoch in M; samples count the retained sequence. Coverage
- * is optional and reports missing work rather than physical accuracy.
+ * Width and height describe the actual raster. Time is the shutter midpoint in M.
+ * Samples count the retained sequence. Optional coverage reports missing work.
  */
 export interface CompletedFrame {
   readonly type: "frame";

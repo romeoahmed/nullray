@@ -41,7 +41,7 @@ import { plasmaCutoff } from "../../src/physics/plasma.ts";
 import { gyroscopeFrame } from "../../src/physics/transport.ts";
 import { dyadic } from "../reference/dyadic.ts";
 import { referenceGeodesic } from "../reference/hamiltonian.ts";
-import { polarizationScreen, walkerPenrose } from "../reference/polarization.ts";
+import { walkerPenrose } from "../reference/polarization.ts";
 import { signedAngle, symmetric } from "./arbitraries.ts";
 
 test("vacuum and refracted sphere paths agree with independent metric Hamiltonian trajectories", () => {
@@ -173,22 +173,17 @@ test("principal rays cross both horizons and the regular disk into negative radi
   expect(orbitPoint(endpoint.path)).toBeUndefined();
 });
 
-test("Walker–Penrose screens retain the Carter norm and the equatorial parallel-transport solution", () => {
+test("Walker–Penrose constants retain the Carter norm and the equatorial parallel-transport solution", () => {
   const space = kerrMetric({ spin: 0.8, charge: 0.3 });
   for (const radius of [8, 1, 0.1, -2]) {
     const g = kerrGeometry(space, { radius, inclination: 0.9, azimuth: 0.3, chart: "ingoing" });
     expect.assert(g);
     const observer = principalFrame(g);
     const p = observerPhoton(observer, [0.6, 0.48, 0.64]);
-    const screen = polarizationScreen(space, g, p, observer.velocity);
-    expect.assert(screen, "Nonprincipal ray required.");
-    expect(inner(g, screen.first, screen.first)).toBeCloseTo(1, 9);
-    expect(inner(g, screen.second, screen.second)).toBeCloseTo(1, 9);
-    expect(inner(g, screen.first, screen.second)).toBeCloseTo(0, 9);
-    expect(inner(g, screen.first, p)).toBeCloseTo(0, 9);
-    expect(inner(g, screen.first, observer.velocity)).toBeCloseTo(0, 9);
+    // A unit screen tangent perpendicular to the (0.48, 0.64) transverse direction.
+    const f = combine(observer.polar, 0.8, observer.azimuthal, -0.6);
     const constants = motionFromTangent(g, p, 0).constants;
-    const wp = walkerPenrose(space, g, p, screen.first);
+    const wp = walkerPenrose(space, g, p, f);
     expect(wp.real ** 2 + wp.imaginary ** 2).toBeCloseTo(
       constants.carter + (constants.angularMomentum - space.spin * constants.energy) ** 2,
       8,

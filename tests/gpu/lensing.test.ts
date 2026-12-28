@@ -13,13 +13,103 @@ import type { Vec3 } from "../../src/physics/vector.ts";
 import { initialAppearance } from "../../src/scene/appearance.ts";
 import type { Camera } from "../../src/scene/camera.ts";
 import { initialCamera, projectDirection } from "../../src/scene/camera.ts";
+import { presets } from "../../src/scene/presets.ts";
 import { createScene } from "../../src/scene/scene.ts";
-import { ringResponse, schwarzschildImage } from "../reference/lensing.ts";
+import type { SavedView } from "../../src/scene/view.ts";
+import { flareImage, ringResponse, schwarzschildImage } from "../reference/lensing.ts";
 import { readPixels, test, computeReadback } from "./compute.ts";
 
 const temperature = 6500;
 const starAzimuth = 1.988;
 const direction = [-Math.cos(starAzimuth), -Math.sin(starAzimuth), 0] as const;
+
+/** Trace a vertical offset in detector heights. Read linear green and retain the ray for inspection. */
+async function greenAt(
+  device: GPUDevice,
+  optics: Optics,
+  { scene, appearance, time }: Pick<SavedView, "scene" | "appearance" | "time">,
+  y: number,
+) {
+  const encoder = device.createCommandEncoder();
+  const image = optics.encode(encoder, scene, 1, 1, {
+    appearance,
+    time,
+    view: "image",
+    batch: { side: 1, first: 0, offsets: [0, y] },
+  });
+  device.queue.submit([encoder.finish()]);
+  const pixel = await readPixels(device, image.stokes);
+  expect(pixel[3]).toBe(1);
+  return pixel[1] ?? NaN;
+}
+
+test("the plunging surface intercepts a ray through the gap inside the Schwarzschild ISCO", async ({
+  device,
+  optics,
+}) => {
+  const radius = 65,
+    inclination = (7 * Math.PI) / 18,
+    fieldOfView = 0.36;
+  const { angle } = flareImage(5, radius, Math.PI / 2 + inclination);
+  const y = -Math.tan(angle) / (2 * Math.tan(fieldOfView / 2));
+  const appearance = {
+    ...initialAppearance,
+    skyBrightness: 0,
+    diskThickness: 0,
+    diskStructure: 0,
+    diskTemperature: 8500,
+  };
+  const circular = createScene({
+    space: { spin: 0, charge: 0 },
+    observer: { radius, inclination, azimuth: 0, fieldOfView, motion: { kind: "static" } },
+    disk: { model: "prescribed", inner: "isco", outer: 14 },
+  });
+  expect.assert(circular.ok);
+  const plunge = createScene(
+    { ...circular.value, disk: { ...circular.value.disk, model: "plunge" } },
+    circular.value,
+  );
+  expect.assert(plunge.ok);
+  expect(await greenAt(device, optics, { time: 0, scene: circular.value, appearance }, y)).toBe(0);
+  const gap = await optics.inspect([0.5, 0.5 + y]);
+  expect(gap.kind).toBe("infinity");
+  expect(
+    await greenAt(device, optics, { time: 0, scene: plunge.value, appearance }, y),
+  ).toBeGreaterThan(0);
+  const hit = await optics.inspect([0.5, 0.5 + y]);
+  expect(hit.kind).toBe("surface");
+  expect.assert(hit.frequency?.source === "surface");
+  expect(hit.frequency.radius).toBeCloseTo(5, 4);
+});
+
+test("four images of one flare reach the detector at the independent null travel times", async ({
+  device,
+  optics,
+}) => {
+  const view = presets.echo.view;
+  const verify = async (sweep: number, index: number) => {
+    const { angle, epoch } = flareImage(8, view.scene.observer.radius, sweep);
+    const y =
+      ((index % 2 === 0 ? -1 : 1) * Math.tan(angle)) /
+      (2 * Math.tan(view.scene.observer.fieldOfView / 2));
+    const before = await greenAt(device, optics, { ...view, time: epoch - 4 }, y);
+    const peak = await greenAt(device, optics, { ...view, time: epoch }, y);
+    const path = await optics.inspect([0.5, 0.5 + y]);
+    expect(path.kind).toBe("surface");
+    expect(path.equatorialCrossings).toBe(index + 1);
+    const event = path.points.at(-1);
+    expect.assert(event?.chart === "ingoing");
+    // The late rays spend an extra turn close to the critical impact.
+    expect(Math.abs(event.time)).toBeLessThan(index < 2 ? 0.0001 : 0.003);
+    expect(Math.abs(event.radius - 8)).toBeLessThan(index < 2 ? 0.0001 : 0.01);
+    expect(peak).toBeGreaterThan(0.9);
+    expect(before).toBeLessThan(peak / 1000);
+  };
+  for (const [i, degrees] of [160, 200, 520, 560].entries()) {
+    // oxlint-disable-next-line no-await-in-loop
+    await verify((degrees * Math.PI) / 180, i);
+  }
+});
 
 /** Measure the catalogue contribution in an aperture and undo its static frequency transfer. */
 async function starDetector(device: GPUDevice, owned: DisposableStack, stars: readonly Star[]) {
@@ -51,7 +141,7 @@ async function starDetector(device: GPUDevice, owned: DisposableStack, stars: re
       blackbodyXYZ(temperature)[1];
     const scene = createScene({
       space: { spin: 0, charge: 0 },
-      disk: { inner: 24, outer: 32, accretionRate: null },
+      disk: { inner: 24, outer: 32, model: "prescribed" },
       observer: {
         radius,
         inclination: Math.PI / 2,

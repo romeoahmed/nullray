@@ -15,20 +15,37 @@ function bisect(low: number, high: number, below: (r: number) => boolean) {
   return low;
 }
 
-/** Angular sweep from periapsis. z = r_min/r = 1 − t² removes the turning pole. */
-function schwarzschildLeg(periapsis: number, radius: number) {
+/** Integrate from periapsis. z = r_min/r = 1 − t² removes the turning pole. */
+function schwarzschildLeg(periapsis: number, radius: number, clock = false) {
   const k = 2 / periapsis;
   const end = Math.sqrt(1 - periapsis / radius);
-  const n = 256;
-  let sweep = 0;
+  const n = clock ? 2048 : 256;
+  const impact = periapsis / Math.sqrt(1 - k);
+  let sum = 0;
   for (let i = 0; i <= n; i++) {
     const t = (end * i) / n;
     const z = 1 - t * t;
     const root = Math.sqrt(1 + z - k * (1 + z + z * z));
     const weight = i === 0 || i === n ? 1 : i % 2 === 0 ? 2 : 4;
-    sweep += weight / root;
+    const rate = clock ? (periapsis / z) ** 2 / (impact * (1 - k * z)) : 1;
+    sum += (weight * rate) / root;
   }
-  return (2 * end * sweep) / (3 * n);
+  return (2 * end * sum) / (3 * n);
+}
+
+/** Static Schwarzschild detector angle and ingoing arrival epoch for a pulse at w = 0. */
+export function flareImage(source: number, observer: number, sweep: number) {
+  const turn = bisect(
+    3,
+    source,
+    (r) => schwarzschildLeg(r, source) + schwarzschildLeg(r, observer) > sweep,
+  );
+  const elapsed = schwarzschildLeg(turn, source, true) + schwarzschildLeg(turn, observer, true);
+  const impact = turn / Math.sqrt(1 - 2 / turn);
+  return {
+    angle: Math.asin((impact * Math.sqrt(1 - 2 / observer)) / observer),
+    epoch: elapsed + observer - source + 2 * Math.log((observer - 2) / (source - 2)),
+  };
 }
 
 /**

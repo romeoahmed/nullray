@@ -14,7 +14,9 @@ Choose evidence for the quantity that changed. [Coverage](coverage.md) links pre
 | Image formation or export  | Measure linear image error and missing weight. Run `pnpm test:visual` and inspect the downloaded files.                 |
 | Documentation only         | Run `pnpm exec oxfmt --check README.md docs AGENTS.md NOTICE.md`. Check links, anchors, equations, commands and status. |
 
-Combine rows when a change crosses layers. A production build includes static checks. Report unavailable adapters and skipped checks. [GPU support](../../tests/support/gpu.ts) manages devices, error scopes and readback. A successful import or a mocked device cannot establish shader behavior.
+Combine rows when a change crosses layers. A production build includes static checks. Report unavailable adapters and skipped checks.
+
+[GPU support](../../tests/support/gpu.ts) manages devices, error scopes and readback. Tests that request the [optics fixture](../../tests/gpu/compute.ts) get a fresh engine with a diffuse sky and no point sources. Use the bundled catalogue for end-to-end checks or supply the stars needed by a lensing experiment.
 
 ## Reference independence
 
@@ -28,7 +30,7 @@ Compare metric, trajectory, endpoint, spectrum, material transfer, detector and 
 
 Keep the smallest failing input and its origin beside the assertion. For [pixel regressions](../../tests/gpu/visibility.test.ts), preserve the full detector dimensions and camera when tracing a small region. Use a dark sky to isolate foreground emission.
 
-Use [fast-check](https://fast-check.dev/docs/reference/runners/) to generate bounded, physically consistent inputs. Include explicit axis, horizon, signed-zero and nonpositive-energy cases. Test malformed data at the boundary that receives it.
+Use [fast-check](https://fast-check.dev/docs/reference/runners/) to generate bounded, physically consistent inputs. The [barrier test](../../tests/gpu/barriers.test.ts) samples a [scaled integer grid](https://fast-check.dev/docs/reference/arbitraries/primitives/number/) so inputs stay spread across zero after f32 rounding. Keep explicit axis, horizon, signed-zero and nonpositive-energy cases. Test malformed data at the boundary that receives it.
 
 For sequences of edits, keep the [model](https://fast-check.dev/docs/guides/model-based-testing/) independent of the implementation. The [session test](../../tests/cpu/session.test.ts) predicts which combinations are valid and compares both the edited and replayed views with that prediction. To [reproduce a failure](https://fast-check.dev/docs/get-started/quick-start/read-test-reports/), pass the reported `seed` and `path` to `fc.assert`. For command sequences, also pass `replayPath` to `fc.commands`.
 
@@ -36,13 +38,17 @@ For sequences of edits, keep the [model](https://fast-check.dev/docs/guides/mode
 
 `pnpm test:visual` builds a temporary production site and opens it in Chromium at 960 × 600. The [acceptance test](../../tests/visual/acceptance.test.ts) selects each preset by ID, waits for export and saves three files per preset (`classic` and `blue`) under `test-results/visual/`.
 
-- `<id>.png` is the downloaded image. The test checks dimensions, channel depth and the embedded Display P3 profile. Chromium decodes the download to check contrast and distinguish the warm disk from the blue flow.
-- `<id>.json` is the paired record. Check the view, detector dimensions and 64 samples per pixel. Both presets should have zero missing or extended-range samples at the tested sizes. The test opens another scene and reloads the file through the browser.
+- `<id>.png` is the downloaded image. The test checks dimensions, channel depth and the embedded Display P3 profile. On a 48-pixel-wide thumbnail, Chromium checks contrast and counts warm pixels. Only Blue jets should exceed the blue-pixel threshold in both halves. Inspect the full image for the shapes of arcs and jets.
+- `<id>.json` is the paired record. The test checks the view, dimensions, 64 samples per pixel, spatial sequence and shutter rule. Both presets should have zero missing or extended-range samples at the tested sizes. The test switches to the capture mask, reloads the file in the browser and checks both the restored URL and the active diagnostic.
 - `<id>-interface.png` captures the application with the controls visible. It includes browser composition and color conversion.
 
-To refresh the README photographs, run `NULLRAY_4K=1 pnpm test:visual`. It uses the same checks at 3840 × 2160 and saves the results under `test-results/4k/`. Review the downloads, then copy each PNG and its matching JSON to [docs/media](../media/) using the names `classic-disk` and `blue-accretion-flow`. Keep interface screenshots out of the gallery.
+To refresh the README photographs, run `NULLRAY_4K=1 pnpm test:visual`. It uses the same checks at 3840 × 2160 and saves the results under `test-results/4k/`. Review the downloads, then copy each PNG and its matching JSON to [docs/media](../media/) using the names `classic-disk` and `blue-jets`. Format the records with `pnpm exec oxfmt --write docs/media/*.json`. Keep interface screenshots out of the gallery.
 
 Inspect the arcs, source edges, shadow, stars, highlights and layout. When investigating differences, compare linear radiance before tone mapping. Record the epoch, dimensions, input, sample sequence, endpoints and missing weight. A file header alone cannot establish picture quality.
+
+To measure brightness changes tied to disk renewal, sample the same eight fractional ages across 256 successive [cohorts](../numerics/image-formation.md#source-clocks). Average linear luminance over the frame and the 256 cohorts at each age. Divide the range of those eight means by their mean. Local flicker can disappear in this average.
+
+To check the live filter, turn off the sky, jets and shutter. At the same camera pose and epoch, compare each single-ray frame with its 64-ray photograph before display. Divide the sum of absolute luminance errors by the sum of reference luminances. Compare filtered and unfiltered frames on the same pixels and report any missing samples separately.
 
 For interaction changes, [locate controls by role and accessible name](https://playwright.dev/docs/best-practices). Wait for an observable outcome such as an enabled download. For a settled frame, the [visual test](../../tests/visual/acceptance.test.ts) checks both `aria-busy="false"` on `#observation-state` and a hidden `#retry`. A failure also clears the busy state.
 
@@ -52,12 +58,12 @@ Avoid matching whole messages or sleeping for a fixed delay. Exercise narrow scr
 
 Choose the benchmark that measures the change. Use `pnpm bench` when the comparison needs both. The [two harnesses](../../benchmarks/) write results under `test-results/bench/`. The [context](../../benchmarks/context.ts) records the executing device, browser and clock. [Fingerprints](../../benchmarks/source.ts) identify optical code and data separately from the benchmark, its shared support and dependency manifests.
 
-| Command                                                           | Measured work                                                                                                                                                                 | Outside timing                                    |
-| ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
-| [`pnpm bench:observation`](../../benchmarks/observation.bench.ts) | Classic and Blue at 960 × 600. First device and frame notifications, then three sequences of eight camera updates, 16-sample settling, 64-sample photography and PNG receipt. | Browser launch, physical scan-out and file writes |
-| [`pnpm bench:optics`](../../benchmarks/optics.bench.ts)           | Each [preset](../../src/scene/presets.ts) at 320 × 180 on reused resources. One warmup and eight single-sample measurements through queue completion.                         | Device setup, readback, bloom and display         |
+| Command                                                           | Measured work                                                                                                                                                                           | Outside timing                                                            |
+| ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| [`pnpm bench:observation`](../../benchmarks/observation.bench.ts) | Classic disk and Blue jets at 960 × 600. First device and frame notifications, then three sequences of eight camera updates, 16-sample settling, 64-sample photography and PNG receipt. | Browser launch, physical scan-out and file writes                         |
+| [`pnpm bench:optics`](../../benchmarks/optics.bench.ts)           | Each [preset](../../src/scene/presets.ts) at 320 × 180 on reused resources. One warmup and eight measurements through queue completion. Each pixel uses one instantaneous center ray.   | Device setup, live filtering, finite shutter, readback, bloom and display |
 
-The observation benchmark holds the source epoch fixed. Each turn waits for a completed frame. Settling and photograph times are cumulative from their respective requests. Use `settleSamples` and `photographSamples` to match each frame notification with the number of completed samples per pixel. Export starts from a completed photograph. These times include worker scheduling and message delivery. They cannot predict throughput during a continuous drag.
+The observation benchmark holds the detector epoch fixed. Each turn waits for a completed frame. Settling and photograph times are cumulative from their respective requests. Use `settleSamples` and `photographSamples` to match each frame notification with the number of completed samples per pixel. Export starts from a completed photograph. These times include worker scheduling and message delivery. They cannot predict throughput during a continuous drag.
 
 Match the inputs, raster and sampling. Compare wall times at similar image error and missing weight. The optical harness saves the replay input, missing and extended sample counts and the sum of absolute RGB values. A black frame stands out in that sum. Spatial errors require a separate comparison. Preserve raw samples. Three to eight measurements cannot establish tail latency. For small differences, interleave comparable runs on the same machine.
 

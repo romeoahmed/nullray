@@ -48,6 +48,8 @@ export function diagnosticError(
 export interface Presentation {
   /** Log₂ display exposure multiplier in stops, from −18 through +6. */
   readonly exposureEV: number;
+  /** Centered integration interval in M for settled images and photographs. */
+  readonly shutter: number;
   /** Photographic neutral blackbody in kelvin; independent of source temperature. */
   readonly whiteBalance: number;
   /** Fraction of direct radiance redistributed through glare, in [0, 1]. */
@@ -60,16 +62,18 @@ export interface Presentation {
 /** Copy only detector/display inputs; structurally wider views may contain prepared scene buffers. */
 export function presentationOf({
   exposureEV,
+  shutter,
   whiteBalance,
   bloom,
   diagnostic,
   analyzer,
 }: Presentation): Presentation {
-  return { exposureEV, whiteBalance, bloom, diagnostic, analyzer };
+  return { exposureEV, shutter, whiteBalance, bloom, diagnostic, analyzer };
 }
 
 /** Closed display ranges; action names map directly to their persisted field. */
 export const displayControls = {
+  shutter: { field: "shutter", minimum: 0, maximum: 32 },
   exposure: { field: "exposureEV", minimum: -18, maximum: 6 },
   "white-balance": { field: "whiteBalance", minimum: 2500, maximum: 12000 },
   bloom: { field: "bloom", minimum: 0, maximum: 1 },

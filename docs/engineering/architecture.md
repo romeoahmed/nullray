@@ -24,7 +24,9 @@ The main thread owns the editable view. A dedicated worker owns the source clock
 
 [KerrMetric](../../src/physics/geometry.ts) pairs the quantized spin and charge with one horizon classification. Local geometry, the geodesic, the disk quadrature and the optical uniforms all use that record. Changing spin or charge rebuilds it. Replay stores only the inputs. Normalizing an azimuth already in $[0,2\pi)$ leaves it unchanged, so a replay preserves the launch coordinates exactly.
 
-Camera-only changes reuse the free-fall endpoint. The prepared scene also retains the four-velocity in the launch chart for switching to coordinate velocity. An unchanged geometry and resolved annulus reuse the dimensionless disk profile. Mass and accretion rate affect its dimensional scale. Jet and plasma controls prepare coefficients once. These records have no GPU handles, persistence or clocks. Treat their typed arrays as borrowed data even though JavaScript permits writes through a readonly property.
+Camera-only changes reuse the free-fall endpoint. The prepared scene also retains the four-velocity in the launch chart for switching to coordinate velocity.
+
+The dimensionless [disk profile](../../src/physics/disk.ts) depends on geometry, the circular annulus and the emitting edge. A plunging surface adds ingoing time and azimuth offsets from the ISCO. Only the steady model derives its peak temperature from mass and accretion rate. Jet and plasma controls prepare coefficients once. These records have no GPU handles, persistence or clocks. Treat their typed arrays as borrowed data even though JavaScript permits writes through a readonly property.
 
 [Session](../../src/scene/session.ts) adds playback and resolution to a saved view. [Presentation](../../src/scene/presentation.ts) explicitly selects detector and display fields. Passing a wider view in its place would also clone the prepared scene.
 
@@ -38,15 +40,17 @@ The worker requests [asynchronous compilation](https://www.w3.org/TR/webgpu/#dom
 
 Each program keeps its compilation result for the device lifetime. A failed prefetch reports the error on use. Direct optics tests and the [optics benchmark](../../benchmarks/optics.bench.ts) compile all variants before encoding. The [observation benchmark](../../benchmarks/observation.bench.ts) follows the worker’s progressive startup.
 
-| Event                               | Ownership rule                                                                                    |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Mount                               | [mountApp](../../src/ui/app.ts) supplies a fresh canvas. Its transfer to the worker is permanent. |
-| Initialization or retry             | A retry waits for the previous attempt to release the canvas.                                     |
-| Device loss or uncaptured GPU error | Enter the failed state. Retry can create a new renderer on the existing worker canvas.            |
-| Worker crash                        | Save the last observed epoch. Retry reloads the view with a fresh worker and canvas.              |
-| Dispose                             | Cancel callbacks and subscriptions, release dependent resources, then destroy the device.         |
+| Event                               | Ownership rule                                                                                            |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| Mount                               | [mountApp](../../src/ui/app.ts) supplies a fresh canvas. Its transfer to the worker is permanent.         |
+| Initialization or retry             | A retry waits for the previous attempt to release the canvas.                                             |
+| Device loss or uncaptured GPU error | Enter the failed state. Retry restores the last observed epoch and creates a renderer on the same canvas. |
+| Worker crash                        | Save the last observed epoch. Retry reloads the view with a fresh worker and canvas.                      |
+| Dispose                             | Cancel callbacks and subscriptions, release dependent resources, then destroy the device.                 |
 
 Unconfirmed comparisons revert to the original view on failure or remount. Device monitoring starts before the [catalogue download](../../src/gpu/sources/sky.ts). Failure or disposal cancels an unfinished download. If GPU initialization finishes after cancellation, the worker disposes the superseded renderer.
+
+The worker skips animation ticks for reference views and for scenes without evolving sources. Frequency, crossing and domain maps ignore an opaque disk's changing brightness. Jet emission can change the dominant frequency source. Disk extinction and plasma heating can also change the ray endpoint.
 
 Playback advances by ten geometric time units per wall-clock second, capping each tick at 0.25 seconds. Pausing, hiding the page, collapsing the canvas to zero size or restoring an epoch resets the clock baseline. Mass calibration and observer proper time are independent of this animation clock.
 
@@ -75,28 +79,30 @@ The client schedules a playback tick only after a completed frame. It shares a s
 
 [Renderer](../../src/gpu/renderer.ts) delegates to an optical pass, optional celestial composition, [Stokes accumulation](../../src/gpu/imaging/accumulation.ts), optional polarimetry, optional glare and display. The earliest affected stage determines the work.
 
-| Change                                                                              | Work                                                                |
-| ----------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| Physical scene, source appearance, epoch, raster, sampling sequence or optical view | Restart ray sampling                                                |
-| Unfinished sequence at the same inputs                                              | Trace the next tile and accumulate its core                         |
-| Analyzer, polarization fraction or angle                                            | Measure the stored Stokes images when the optical view is unchanged |
-| Exposure, white balance, glare mixture or display mode                              | Present the current measurement. Build glare when first enabled.    |
-| No effective change to a completed frame                                            | Skip submission                                                     |
+| Change                                                                                 | Work                                                                |
+| -------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| Scene, appearance, epoch, effective shutter, raster, sampling sequence or optical view | Restart ray sampling                                                |
+| Unfinished sequence at the same inputs                                                 | Trace the next tile and accumulate its core                         |
+| Analyzer, polarization fraction or angle                                               | Measure the stored Stokes images when the optical view is unchanged |
+| Exposure, white balance, glare mixture or display mode                                 | Present the current measurement. Build glare when first enabled.    |
+| No effective change to a completed frame                                               | Skip submission                                                     |
 
-Live frames use one direct ray per detector pixel and one submission per frame. Above $1024^2$ pixels the [live raster](../../src/gpu/optics/live.ts) reuses one tile of optical storage. The encoder copies a new origin into the frame uniform before each tile dispatch and copies only the finished I/Q/U core into the live raster. Every tile shares the same epoch, projection and stellar index. A queue write inside the loop would replace all origins before the dispatches run.
+Live frames use one direct ray per detector pixel and one submission per frame. A [material filter](../numerics/image-formation.md#filtering-the-disk) estimates the unsampled extent of a live pixel. Direct accumulated samples omit this approximation. Above $1024^2$ pixels the [live raster](../../src/gpu/optics/live.ts) reuses one tile of optical storage. The encoder copies a new origin into the frame uniform before each tile dispatch and copies only the finished I/Q/U core into the live raster. Every tile shares the same epoch, projection and stellar index. A queue write inside the loop would replace all origins before the dispatches run.
 
 Accumulated images advance [one tile](../numerics/image-formation.md#sampling-and-missing-weight) per submission. Each traces at most $1024^2$ core rays plus a halo. The canvas keeps the last complete batch until all cores are ready. Revision-tagged progress counts completed core rays. Only the completed photograph can authorize export.
 
 The optical workspace costs 64 bytes per ray. A tiled live raster costs another 24 bytes per detector pixel. During accumulation the [history](../../src/gpu/imaging/accumulation.ts) uses 48 bytes per detector pixel, about 380 MiB at 3840 × 2160, plus a copy of one tile of previous values. The three layers share one [validity convention](../physics/transport.md#storage-and-missing-light). Analyzer output, glare, presentation and driver allocations add to these figures.
 
-[Optics](../../src/gpu/optics/engine.ts) owns source resources for the lifetime of the device. Sky generation and subsequent reads use the same queue, so they need no CPU wait between submissions. The renderer uploads disk temperatures when geometry or resolved radii change. Each jet table is generated on first use and retained by band. Changing the density or field updates the frame coefficients.
+[Optics](../../src/gpu/optics/engine.ts) owns source resources for the lifetime of the device. Sky generation and subsequent reads use the same queue, so they need no CPU wait between submissions. The renderer uploads disk temperatures and any plunge offsets when the geometry, circular annulus or emitting edge changes. Each jet table is generated on first use and retained by band. Changing the density or field updates the frame coefficients.
 
 A [Schwarzschild lens table](../numerics/stellar-lens.md) depends only on the quantized observer radius. The [GPU catalogue](../../src/gpu/optics/catalogue.ts) keeps the tree for local queries and builds a detector grid when projection applies. Changing the event, homogeneous projection or full raster refreshes the grid. The epoch, exposure, tile position and sample pattern leave it intact. Turning the camera changes the projection but preserves the worldline and lens table.
 
 ## Persistence, export and inspection
 
-[View records](../../src/scene/view-codec.ts) store editable physical, camera, source, detector, display and epoch inputs. They omit derived data, histories, playback and resolution. Preserve a [camera](../../src/scene/camera.ts) with unit, orthogonal forward and up vectors to binary64 precision. Recompute its right axis on every load. Restoring a view pauses at its epoch. Fragments are limited to 4096 characters. The [local library](../../src/scene/bookmarks.ts) uses `nullray.views.v1` for up to 100 unique names of 1–80 characters. Malformed records fail as a unit.
+[View records](../../src/scene/view-codec.ts) store the editable scene, camera, source and detector settings, display choices and shutter midpoint. They omit derived data, histories, playback and resolution. Restoring a view pauses at its saved epoch. The [camera](../../src/scene/camera.ts) keeps orthonormal forward and up vectors in binary64 and recomputes its right axis on load. Stable field order lets the view picker compare URL fragments directly. Fragments are limited to 4096 characters.
+
+Schema 1 requires a disk model and shutter width. Only a steady disk carries an accretion rate. Earlier prototypes lack these fields. The [browser adapter](../../src/ui/bookmarks.ts) uses a new key, `nullray.bookmarks.v1`, and leaves earlier collections untouched. The [library](../../src/scene/bookmarks.ts) accepts up to 100 unique names of 1–80 characters and rejects a malformed collection as a unit.
 
 A completed [photograph](../../src/ui/photograph.ts) offers two downloads with one base name. The [PNG](../../src/gpu/imaging/presentation.ts) uses a separate SDR Display P3 canvas and `convertToBlob`. It contains 8-bit display pixels. JSON records the view, epoch, detector, sequence, coverage and output description. Opening it restores only the validated view. Old coverage cannot certify the new rendering.
 
-[Inspection](../../src/gpu/optics/inspection.ts) follows one unjittered detector direction. It returns sampled coordinates, [geometric outcomes](../numerics/geodesics.md#result-semantics), crossing count, transmission and a frequency reading when defined. The [path diagram](../../src/ui/topology.ts) compresses signed radius to show both infinities. Its lines do not measure proper distance.
+[Inspection](../../src/gpu/optics/inspection.ts) follows one unjittered detector direction at the shutter midpoint. It returns sampled coordinates, [geometric outcomes](../numerics/geodesics.md#result-semantics), crossing count, transmission and a frequency reading when defined. The [path diagram](../../src/ui/topology.ts) compresses signed radius to show both infinities. Its lines do not measure proper distance.

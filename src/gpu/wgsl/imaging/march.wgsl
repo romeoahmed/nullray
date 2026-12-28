@@ -79,13 +79,15 @@ fn disk_limit(r: f32, direction: vec3f, radial_speed: f32, direction_rate: vec3f
     let omega = root / denominator;
     // A phase-independent bound for the RMS radial gradient across both
     // cohorts keeps the material grid stationary as the pattern advances.
-    let shear = optical_frame.appearance.x * disk_shear(r, root, denominator);
-    let winding_squared = 9 * (inner / r) / (r * r);
-    let gradient = sqrt(1.125 * winding_squared + 0.25 * shear * shear);
+    let shear = disk_log_shear(space, r, omega, optical_frame.appearance.x);
+    let winding_squared = cloud_pitch * cloud_pitch * (inner / r);
+    let gradient = sqrt(1.125 * winding_squared + 0.25 * shear * shear) / r;
     // Ingoing longitude and null time share a chart correction in φ − Ωw.
-    let drift = abs(disk_shift(r, space.x, root, denominator, optical_frame.horizons.x)) * chart_rate;
+    let shift = disk_shift(r, space.x, root, denominator, optical_frame.horizons.x);
+    // The slow pattern has shift ((r² + a²)Ω − 2a)/2 in the outgoing chart.
+    let drift = max(abs(shift), 0.5 * abs(shift - space.x)) * chart_rate;
     let phase_speed = angular_speed + gradient * radial_speed + omega * time_speed + drift;
-    let lattice_speed = length(vec2f(7 * radial_speed / r, (4 + 7 * log(r / inner)) * phase_speed));
+    let lattice_speed = length(vec2f(cloud_radial_scale * radial_speed / r, cloud_radius(inner, r) * phase_speed));
     // Schedule two midpoint cells against the estimated sheared base-lattice rate.
     if (lattice_speed > 0) { step_length = min(step_length, 0.25 / lattice_speed); }
   }

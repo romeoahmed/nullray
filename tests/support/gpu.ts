@@ -39,7 +39,7 @@ export const test = baseTest.extend("device", async ({ task }, { onCleanup }) =>
 });
 
 /**
- * Copy one submitted f16/f32 RGBA texture subresource into packed f32 rows.
+ * Copy one submitted f16/f32 or signed i16 RGBA texture subresource into packed f32 rows.
  *
  * @param texture - Borrowed texture with COPY_SRC usage, retained through readback.
  * @param mipLevel - Existing mip level; bounds remain the caller's responsibility.
@@ -55,10 +55,13 @@ export async function readPixels(
 ): Promise<Float32Array> {
   const width = Math.max(1, texture.width >> mipLevel);
   const height = Math.max(1, texture.height >> mipLevel);
-  if (texture.format !== "rgba16float" && texture.format !== "rgba32float") {
+  const format = texture.format;
+  if (format !== "rgba16float" && format !== "rgba32float" && format !== "rgba16sint") {
     throw new Error(`Unsupported reference readback format: ${texture.format}`);
   }
-  const bytes = texture.format === "rgba16float" ? 2 : 4;
+  const Storage =
+    format === "rgba16sint" ? Int16Array : format === "rgba16float" ? Float16Array : Float32Array;
+  const bytes = Storage.BYTES_PER_ELEMENT;
   const stride = Math.ceil((width * 4 * bytes) / 256) * 256;
   using owned = new DisposableStack();
   const staging = owned.adopt(
@@ -76,10 +79,7 @@ export async function readPixels(
   );
   device.queue.submit([encoder.finish()]);
   await staging.mapAsync(GPUMapMode.READ);
-  const data =
-    bytes === 2
-      ? new Float16Array(staging.getMappedRange())
-      : new Float32Array(staging.getMappedRange());
+  const data = new Storage(staging.getMappedRange());
   const result = new Float32Array(width * height * 4);
   for (let y = 0; y < height; y++) {
     result.set(

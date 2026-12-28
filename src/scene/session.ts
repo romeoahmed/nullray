@@ -12,9 +12,9 @@ import {
 import { createScene, initialScene } from "./scene.ts";
 import type { SceneInput } from "./scene.ts";
 import type { SavedView } from "./view.ts";
-import { initialView } from "./view.ts";
+import { initialView, validEpoch } from "./view.ts";
 
-/** Playback intent; photographic refinement freezes the source epoch. */
+/** Photographic refinement freezes the shutter midpoint. */
 export type Motion = "playing" | "paused" | "refining";
 
 /** Explicit linear raster scale in (0, 1], or adaptive playback with native paused detail. */
@@ -43,6 +43,7 @@ export type Action =
   | { readonly type: "display"; readonly value: SavedView["display"] }
   | { readonly type: "diagnostic"; readonly value: SavedView["diagnostic"] }
   | { readonly type: "navigation"; readonly value: SavedView["navigation"] }
+  | { readonly type: "epoch"; readonly value: number }
   | { readonly type: "restore"; readonly value: SavedView }
   | { readonly type: "toggle-motion" | "refine" | "reset-camera" | "close-photo" };
 
@@ -51,8 +52,7 @@ export type Action =
  *
  * @remarks
  * Restored views and enum choices must already be decoded. Physical updates
- * use coupled scene validation; display edits preserve preparation and history
- * eligibility. The input session is never mutated.
+ * use coupled scene validation. Detector edits preserve scene preparation. The input session is never mutated.
  *
  * @returns The accepted session, or a domain error with no partial state change.
  */
@@ -100,6 +100,7 @@ export function transition(state: Session, action: Action): Result<Session> {
       }
       return { ok: true, value: { ...state, resolution: value } };
     }
+    case "shutter":
     case "exposure":
     case "white-balance":
     case "bloom": {
@@ -132,6 +133,10 @@ export function transition(state: Session, action: Action): Result<Session> {
           : { ok: true as const, value: view.scene };
       return applyScene(scene, action.value);
     }
+    case "epoch":
+      return validEpoch(action.value)
+        ? { ok: true, value: { ...replaceView({ time: action.value }), motion: "paused" } }
+        : { ok: false, error: "The observer epoch must be finite and nonnegative." };
     case "restore":
       return { ok: true, value: { ...state, view: action.value, motion: "paused" } };
     case "toggle-motion":

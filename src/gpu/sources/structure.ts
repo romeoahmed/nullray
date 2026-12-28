@@ -34,11 +34,12 @@ export function createStructureField(device: GPUDevice): StructureField {
     minFilter: "linear",
     magFilter: "linear",
   });
-  // Red holds the scalar. On the tested Apple Metal adapter RG8 kept
-  // RGBA8 filtering speed at half the size. R8 slowed the main disk views.
+  // Disjoint lattice indices give density and heating distinct fluctuations
+  // from one filtered lookup. The sky uses only the original red channel.
   const data = new Uint8Array(2 * size ** 3);
   for (let index = 0; index < size ** 3; index++) {
     data[2 * index] = latticeByte(index);
+    data[2 * index + 1] = latticeByte(index + size ** 3);
   }
   device.queue.writeTexture({ texture }, data, { bytesPerRow: 2 * size, rowsPerImage: size }, [
     size,

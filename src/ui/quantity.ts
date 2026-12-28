@@ -97,8 +97,12 @@ export function bindQuantity(
   return (value: number) => {
     accepted = value;
     const coordinate = toSlider(value);
-    slider.min = String(Math.min(low, coordinate));
-    slider.max = String(Math.max(high, coordinate));
+    // A value typed beyond the usual range extends the track. Keep that
+    // scale fixed while a pointer drags the thumb back into range.
+    if (!slider.matches(":active") && !row.hasAttribute("data-adjusting")) {
+      slider.min = String(Math.min(low, coordinate));
+      slider.max = String(Math.max(high, coordinate));
+    }
     slider.value = String(coordinate);
     slider.ariaValueText = `${decimal(value)} ${spoken}`.trim();
     input.value = input === document.activeElement ? String(value) : decimal(value);

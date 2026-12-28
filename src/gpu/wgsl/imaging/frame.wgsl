@@ -1,9 +1,16 @@
+struct LaunchTime {
+  // Fractional cohort, cohort index, jet rotation and jet lattice offset.
+  clock: vec4f,
+  // Squared detector index, radial amplitude, heating phase and epoch in M.
+  medium: vec4f,
+}
+
 /**
  * Optical uniform ABI written by src/gpu/optics/frame.ts.
  * All physical scalars are quantized before upload; block identity remains integer data.
  */
 struct OpticalFrame {
-  // Spin a, charge q, disk inner/outer radii in M.
+  // Spin a, charge q, emitting edge and disk outer radius in M.
   space: vec4f,
   // Observer oblate direction and chart sign ±1.
   direction: vec4f,
@@ -21,15 +28,13 @@ struct OpticalFrame {
   discriminant_tail: f32,
   // Batch side, jet support cosine, tan(vertical FOV/2), selector (0 image, 1 shift, 2 crossings, 3 domain, 4 capture, 5 vacuum sky).
   sampling: vec4f,
-  // Local tolerance and attempt budget.
-  work: vec2f,
-  // Squared detector index and radial amplitude at the launch phase.
-  dispersion: vec2f,
+  // Local tolerance, attempt budget, finite shutter flag and live pixel tangent width.
+  work: vec4f,
   // Launch/outer radii in M, outer width in M, local core speed/c.
   jet: vec4f,
-  // Log-frequency offset, source amplitude, minimum Lorentz factor, table size (0 if absent).
+  // Log-frequency offset, source amplitude, log cooling ratio (radio: γ_min), table size (0 if absent).
   jet_spectrum: vec4f,
-  // Detector-normalized radial amplitude, r₀², hν_o/k_B in K, initial heating phase.
+  // Detector-normalized radial amplitude, r₀², hν_o/k_B in K, reserved lane.
   plasma: vec4f,
   // Annulus inner/outer radii in M, fractional heating contrast, sixfold phase rate.
   heating: vec4f,
@@ -44,8 +49,8 @@ struct OpticalFrame {
   // Unit sphere basis vectors, Σ and Kerr–Schild coefficient.
   polar: vec4f,
   azimuthal: vec4f,
-  // Launch phases: fractional cohort, cohort index, jet rotation and jet lattice offset.
-  clock: vec4f,
+  // Slot zero is the midpoint, including for inspection. Others match spatial offsets.
+  times: array<LaunchTime, 17>,
   // Linear detector-frame map to (E, dr/dγ, pθ, L/sin θ).
   launch: mat4x4f,
   // Consecutive pixel offsets, two pairs per slot. During inspection only,
@@ -60,6 +65,8 @@ struct OpticalFrame {
   direct: array<vec4f, 64>,
   // High and low parts of disk cohort and jet phase rates per M.
   source_rates: vec4f,
+  // Law (0 circular, 1 flare, 2 plunge), circular profile edge, plunge speed scale and inflow fraction.
+  disk: vec4f,
 }
 @group(0) @binding(0) var<uniform> optical_frame: OpticalFrame;
 @group(0) @binding(1) var stokes_image: texture_storage_2d_array<rgba16float, write>;
@@ -134,14 +141,21 @@ fn store_stokes(pixel: vec2i, intensity: vec4f, q: vec3f, u: vec3f) {
   textureStore(stokes_image, pixel, 2, vec4f(u * scale, status));
 }
 
+// Private to one ray. Inspections and instantaneous images keep the zero initializer.
+var<private> time_index: u32;
+
+fn subpixel_index(id: vec2u) -> u32 {
+  let side = u32(optical_frame.sampling.x);
+  let sub = id % vec2u(side);
+  return sub.y * side + sub.x;
+}
 
 /** Center the integer global pixel before jitter so all detector tiles round identically. */
 fn detector_coordinate(id: vec2u) -> vec2f {
   let raster = optical_frame.raster;
   let side = u32(optical_frame.sampling.x);
   let pixel = id / side;
-  let sub = id - pixel * side;
-  let index = sub.y * side + sub.x;
+  let index = subpixel_index(id);
   let offsets = optical_frame.offsets[index / 2u];
   let jitter = select(offsets.xy, offsets.zw, (index & 1u) != 0u);
   // Subtract the detector center in integers. Combining a uniform

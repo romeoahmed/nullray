@@ -14,7 +14,7 @@ export interface RenderSettings {
   /** Fixed or Auto scale per axis. Photography always requests native pixels. */
   readonly resolutionScale: number;
   readonly hdr: boolean;
-  /** Source epoch in M before adding the observer's clock offset. */
+  /** Detector epoch in M before adding the observer's clock offset. */
   readonly time: number;
   readonly sampling: SamplingMode;
 }
@@ -40,6 +40,7 @@ export function detectorFrame(scene: Scene, settings: RenderSettings, maxDimensi
     hdr,
     time,
     view,
+    shutter: sampling !== "live" && view === "image" ? presentation.shutter : 0,
     opticalView,
     photographic,
     width: Math.max(1, Math.floor(width * scale)),
@@ -70,6 +71,7 @@ export function planFrame(
     previous.scene !== next.scene ||
     previous.appearance !== next.appearance ||
     previous.time !== next.time ||
+    previous.shutter !== next.shutter ||
     previous.sampling !== next.sampling ||
     previous.opticalView !== next.opticalView
   ) {

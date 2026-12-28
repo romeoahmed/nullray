@@ -74,9 +74,14 @@ async function checkImage(page: Page, path: string, id: "classic" | "blue") {
   })()`);
   const green = pixels.filter((_, i) => i % 4 === 1);
   expect(Math.max(...green) - Math.min(...green)).toBeGreaterThan(100);
-  const red = pixels.reduce((sum, v, i) => (i % 4 === 0 ? sum + v : sum), 0);
-  const blue = pixels.reduce((sum, v, i) => (i % 4 === 2 ? sum + v : sum), 0);
-  expect(id === "classic" ? red - blue : blue - red).toBeGreaterThan(0);
+  // Count warm and cool pixels at thumbnail scale. The blue threshold
+  // in each half excludes isolated stars.
+  const chroma = pixels.filter((_, i) => i % 4 === 0).map((r, i) => r - (pixels[4 * i + 2] ?? NaN));
+  expect(chroma.filter((v) => v > 30).length).toBeGreaterThan(50);
+  for (const half of [chroma.slice(0, chroma.length / 2), chroma.slice(chroma.length / 2)]) {
+    const cool = half.filter((v) => v < -30).length;
+    expect(cool > 8).toBe(id === "blue");
+  }
 }
 
 test.for(["classic", "blue"] as const)(
@@ -97,6 +102,8 @@ test.for(["classic", "blue"] as const)(
     const record: unknown = JSON.parse(await readFile(json.path, "utf8"));
     const view = presets[id].view;
     expect(record).toMatchObject({
+      format: "nullray-photograph",
+      version: 1,
       view: JSON.parse(JSON.stringify(viewInput(view))),
       detector: {
         ...viewport,
@@ -106,6 +113,7 @@ test.for(["classic", "blue"] as const)(
           bases: [2, 3],
           first: 0,
           center: [63 / 128, expect.closeTo(155 / 324, 12)],
+          shutter: { rule: "stratified midpoint", orderBase: 5 },
         },
         // Both reference photographs resolve the complete 64-ray sequence
         // and fit the unscaled sample range on the validation adapter.
@@ -130,6 +138,8 @@ test.for(["classic", "blue"] as const)(
     await page.locator("details:has(#load-photo) summary").click();
     await page.locator("#load-photo").setInputFiles(json.path);
     await page.waitForURL((candidate) => candidate.hash === encodeView(view));
+    // The URL is pushed before the live view switches away from the capture mask.
+    expect(await page.locator("#diagnostic").inputValue()).toBe(view.diagnostic);
     await page.locator('#observation-state[aria-busy="false"]').waitFor({ timeout });
     expect(await page.locator("#retry").isVisible()).toBe(false);
     expect(await page.locator("#photo-status").isVisible()).toBe(false);

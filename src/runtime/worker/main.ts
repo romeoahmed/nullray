@@ -286,6 +286,8 @@ port.addEventListener("message", ({ data }: MessageEvent<RenderRequest>) => {
         break;
       case "retry":
         if (phase === "failed" && canvas) {
+          // An in-flight frame may have advanced the clock before device loss.
+          time = data.time;
           initialize(canvas);
         }
         break;

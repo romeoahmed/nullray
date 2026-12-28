@@ -28,6 +28,41 @@
       inset-block-end: calc(var(--bottom) + 6.5rem);
     }
   }
+  /* Keep the clock clear of both images of the flare. */
+  @media (width < 35rem) {
+    #echo-clock {
+      position: fixed;
+      inset-block-end: calc(var(--bottom) + 4.75rem);
+      inset-inline: var(--edge);
+      inline-size: auto;
+    }
+    #app:has(#echo-clock:not([hidden])) {
+      & .telemetry {
+        visibility: hidden;
+      }
+      & #feedback-home {
+        inset-block-end: calc(var(--bottom) + 8.25rem);
+      }
+    }
+  }
+  @media (width >= 35rem) {
+    #app:has(#echo-clock:not([hidden])) #feedback-home {
+      inset-block: calc(var(--top) + 3.5rem) auto;
+    }
+  }
+  @media (width < 50rem) {
+    #echo-clock {
+      padding-inline: 0.5rem;
+    }
+    #echo-clock:not([hidden]) + .header-actions {
+      & .button-text {
+        display: none;
+      }
+      & #toggle-controls {
+        padding-inline: 0;
+      }
+    }
+  }
   @media (width < 42rem) {
     :root {
       --edge: max(12px, env(safe-area-inset-left), env(safe-area-inset-right));
@@ -210,6 +245,12 @@
     .bottom-ui {
       justify-items: start;
     }
+    #echo-clock {
+      position: fixed;
+      inset-block-end: var(--bottom);
+      inset-inline-end: var(--edge);
+      inline-size: min(24rem, 50dvw - var(--edge));
+    }
     .toolbar {
       flex-direction: column;
       inline-size: 5.5rem;
@@ -366,6 +407,7 @@
     .panel,
     dialog,
     .toolbar,
+    #echo-clock,
     .photo-card,
     .wordmark,
     .observation,

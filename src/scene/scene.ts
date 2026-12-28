@@ -8,6 +8,8 @@ import { createCamera, initialCamera } from "./camera.ts";
 import type { Camera } from "./camera.ts";
 import { positiveNormalF32 } from "./decode.ts";
 import type { Result } from "./decode.ts";
+import { decodeDisk } from "./disk.ts";
+import type { Disk } from "./disk.ts";
 import { decodeJet } from "./jet.ts";
 import { decodePlasma } from "./plasma.ts";
 import type { PreparedPlasma } from "./plasma.ts";
@@ -37,15 +39,6 @@ export interface Observer extends ObserverInput {
   readonly motion: PhysicalObserver;
 }
 
-/** Positive-radius zero-torque annulus repeated in each exterior source domain, in units M. */
-export interface Disk {
-  /** A fixed radius, or follow the stable exterior circular-orbit branch. */
-  readonly inner: number | "isco";
-  readonly outer: number;
-  /** Positive rest-mass rate in kg/s for a steady surface, or null for a prescribed appearance. */
-  readonly accretionRate: number | null;
-}
-
 /** Pure physical inputs. Omitted source and observer choices receive documented starting defaults. */
 export interface SceneInput {
   readonly space: Spacetime;
@@ -63,14 +56,15 @@ export interface SceneInput {
  *
  * @remarks
  * Scalars must already be numbers. {@link createScene} decodes chart, motion,
- * camera, jet and plasma itself, so typed inputs and parsed links share one path.
+ * camera, disk, jet and plasma itself, so typed inputs and parsed links share one path.
  */
-interface SceneSource extends Pick<SceneInput, "space" | "massSolar" | "disk"> {
+interface SceneSource extends Pick<SceneInput, "space" | "massSolar"> {
   readonly observer: Omit<ObserverInput, "chart" | "motion"> & {
     readonly chart?: unknown;
     readonly motion?: unknown;
   };
   readonly camera?: unknown;
+  readonly disk?: unknown;
   readonly jet?: unknown;
   readonly plasma?: unknown;
 }
@@ -201,19 +195,14 @@ export function createScene(input: SceneSource, previous?: Scene): Result<Scene>
     return { ok: false, error: "Camera axes must be finite, nonzero, and independent." };
   }
   const edge = previous?.space === space ? previous.prepared.isco : diskLimit(space);
-  const { inner, outer, accretionRate } = input.disk ?? {
-    inner: edge === null ? 16 : "isco",
-    outer: 32,
-    accretionRate: null,
-  };
-  if (accretionRate !== null && !(accretionRate > 0 && Number.isFinite(accretionRate))) {
-    return { ok: false, error: "Accretion rate must be positive and finite." };
+  const {
+    disk: diskInput = { inner: edge === null ? 16 : "isco", outer: 32, model: "prescribed" },
+  } = input;
+  const decoded = decodeDisk(diskInput);
+  if (!decoded.ok) {
+    return decoded;
   }
-  const disk: Disk = {
-    inner: inner === "isco" ? inner : Math.fround(inner),
-    outer: Math.fround(outer),
-    accretionRate,
-  };
+  const disk = decoded.value;
   const prepared = prepareScene(space, observer, disk, edge, massSolar, previous);
   if (!prepared.ok) {
     return prepared;
@@ -223,6 +212,12 @@ export function createScene(input: SceneSource, previous?: Scene): Result<Scene>
     return medium;
   }
   const plasma = medium.value?.input ?? null;
+  if (disk.model === "plunge" && plasma) {
+    return {
+      ok: false,
+      error: "The plunging surface requires vacuum propagation. Disable plasma first.",
+    };
+  }
   const spectrum = jet && jetSpectrum(jet, massSolar, plasma?.frequencyGHz);
   if (spectrum && !(Number.isFinite(spectrum.logScale) && positiveNormalF32(spectrum.amplitude))) {
     return {
@@ -248,9 +243,9 @@ export function createScene(input: SceneSource, previous?: Scene): Result<Scene>
 
 const initial = createScene({
   space: { spin: 0, charge: 0 },
-  observer: { radius: 65, inclination: 1.51, azimuth: 1.45, fieldOfView: 0.34 },
-  disk: { inner: 6, outer: 14, accretionRate: null },
-  camera: { forward: [-1, 0, 0], up: [0, -Math.cos(0.16), Math.sin(0.16)] },
+  observer: { radius: 65, inclination: 1.491, azimuth: 1.45, fieldOfView: 0.337 },
+  disk: { inner: 6, outer: 21, model: "prescribed" },
+  camera: { forward: [-1, 0, 0], up: [0, -Math.cos(0.125), Math.sin(0.125)] },
 });
 if (!initial.ok) {
   throw new Error(initial.error);

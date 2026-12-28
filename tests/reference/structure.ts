@@ -3,7 +3,7 @@ import { latticeByte, latticeSize } from "../../src/physics/lattice.ts";
 const fade = (t: number) => t * t * t * (t * (6 * t - 15) + 10);
 
 /** Ideal quintic lattice interpolant in binary64, before hardware filtering and coordinate rounding. */
-export function sampleNoise(x: number, y: number, z: number): number {
+export function sampleNoise(x: number, y: number, z: number, channel = 0): number {
   const size = latticeSize;
   const ix = Math.floor(x),
     iy = Math.floor(y),
@@ -19,7 +19,7 @@ export function sampleNoise(x: number, y: number, z: number): number {
           (((iz + dz) & (size - 1)) * size + ((iy + dy) & (size - 1))) * size +
           ((ix + dx) & (size - 1));
         const weight = (dx === 0 ? 1 - u : u) * (dy === 0 ? 1 - v : v) * (dz === 0 ? 1 - w : w);
-        sum += (latticeByte(index) / 127.5 - 1) * weight;
+        sum += (latticeByte(index + channel * size ** 3) / 127.5 - 1) * weight;
       }
     }
   }
@@ -32,38 +32,52 @@ export function sampleNoise(x: number, y: number, z: number): number {
  * along this characteristic. Evaluate every octave in binary64.
  */
 export function equatorialCloud(azimuth: number, time: number) {
-  const life = 4 * Math.PI * 6 ** 1.5;
-  const age = time / life;
-  const first = Math.floor(age);
-  const fraction = age - first;
-  const blend = fraction * fraction * (3 - 2 * fraction);
-
+  const life = 2 * Math.PI * 6 ** 1.5;
   function cohort(r: number, index: number) {
-    const angle = azimuth + 6 * Math.sqrt(6 / r) - (time - life * index) / r ** 1.5;
-    const radius = 4 + 7 * Math.log(r / 6);
-    const x = radius * Math.cos(angle);
-    const y = radius * Math.sin(angle);
+    const angle =
+      3.2 * Math.sqrt(6 / r) + 4 * Math.PI * (6 / r) ** 3 - (time + life * (4 - index)) / r ** 1.5;
+    const radius = 6 + 10.5 * Math.log(r / 6);
+    const x = radius * Math.cos(azimuth + angle);
+    const y = radius * Math.sin(azimuth + angle);
+    const dx = 0.1875 * radius * Math.cos(azimuth + angle / 2);
+    const dy = 0.1875 * radius * Math.sin(azimuth + angle / 2);
     const offset = 17 * index;
-    const coarse = sampleNoise(0.18 * x, 0.18 * y, offset / 4);
-    let fine = 0;
+    const warp = sampleNoise(dx, dy, offset / 4);
+    const heat = sampleNoise(dx, dy, offset / 4, 1);
+    let red = 0;
+    let green = 0;
     for (let octave = 0; octave < 6; octave++) {
       const scale = 2 ** octave;
-      const noise = sampleNoise(scale * x, scale * y, scale * (offset + 0.6 * coarse));
-      fine += 0.5 * 0.65 ** octave * noise;
+      const z = scale * (offset + 0.6 * warp);
+      const weight = 0.5 * 0.72 ** octave;
+      red += weight * sampleNoise(scale * (x + 0.85 * warp), scale * (y + 0.85 * heat), z);
+      green += weight * sampleNoise(scale * (x + 0.85 * warp), scale * (y + 0.85 * heat), z, 1);
     }
-    return { coarse, fine };
+    return {
+      warp,
+      logDensity: 2.4 * (warp + red),
+      logTemperature: 0.17 * heat - 0.07 * warp + 0.4 * red + 0.56 * green,
+    };
   }
 
   return (r: number) => {
-    const a = cohort(r, first);
-    const b = cohort(r, first + 1);
-    const coarse = (1 - blend) * a.coarse + blend * b.coarse;
-    const fine = (1 - blend) * a.fine + blend * b.fine;
-    const thickness = 1 + 0.4 * coarse;
-    const height = (0.6 * coarse) / thickness;
+    const age = time / life + 4 * (1 - (6 / r) ** 1.5);
+    const first = Math.floor(age);
+    const u = age - first;
+    const b = u * u * (3 - 2 * u);
+    const a = 1 - b;
+    const gain = Math.sqrt(26 / 35) / Math.hypot(a, b);
+    const left = cohort(r, first);
+    const right = cohort(r, first + 1);
+    const warp = a * left.warp + b * right.warp;
+    const thickness = 1 + 0.4 * warp;
+    const height = (0.6 * warp) / thickness;
+    const vertical = Math.exp(-(height ** 2) / 2);
+    const density = Math.exp(gain * (a * left.logDensity + b * right.logDensity));
+    const temperature = Math.exp(gain * (a * left.logTemperature + b * right.logTemperature));
     return {
-      opacity: Math.exp(3 * (coarse + fine) - height ** 2 / 2) / thickness,
-      temperature: Math.exp(0.18 * coarse + 0.72 * fine),
+      opacity: (density * vertical) / thickness,
+      temperature: temperature * ((1 + vertical) / 2) ** 0.25,
     };
   };
 }

@@ -65,7 +65,8 @@ test("picking moves by detector pixels and closing panels restores keyboard navi
   mount,
   root,
 }) => {
-  const { canvas } = await mount(1440, 900);
+  // Separate detector and CSS pixels even at devicePixelRatio = 1.
+  const { canvas } = await mount(1440, 900, { resolution: 0.25 });
   await expect
     .element(element(root, "#observation-state", HTMLElement), { timeout: 15_000 })
     .toHaveAttribute("aria-busy", "false");
@@ -157,7 +158,7 @@ test("rejected observer edits leave the accepted view and keyboard focus accessi
   mount,
   root,
 }) => {
-  await mount(390, 844);
+  await mount(390, 844, { resolution: 0.25 });
   await button("Settings").click();
   await section("distance").click();
   const disk = initialSession.view.scene.prepared.disk;
@@ -221,6 +222,31 @@ test("switching to coordinate velocity uses the launch event even after a chart 
   expect(prepared.frame.velocity).toEqual(launch.map((x) => expect.closeTo(x, 5)));
 });
 
+test("editing the flare clock pauses playback and shares the exact shutter midpoint", async ({
+  mount,
+}) => {
+  await mount(390, 844, { view: presets.echo.view, motion: "playing", resolution: 0.25 });
+  const epoch = input("epoch");
+  const midpoint = 147.99719;
+  await page.getByRole("spinbutton", { name: /^Epoch/ }).fill(String(midpoint));
+  // A visibility update during an edit must leave the pending number alone.
+  document.dispatchEvent(new Event("visibilitychange"));
+  await userEvent.keyboard("{Enter}");
+  await expect.element(button("Play")).toBeVisible();
+  await expect.element(epoch).toHaveFocus();
+  await button("Settings").click();
+  await section("shutter").click();
+  await setQuantity(/^Shutter time/, 2.5);
+  await button("Close settings").click();
+  const { view } = await sharedView();
+  expect(view).toMatchObject({ time: midpoint, shutter: 2.5 });
+  await select("Diagnostic view").selectOptions("vacuum");
+  await expect.element(epoch).not.toBeVisible();
+  await select("Diagnostic view").selectOptions("image");
+  await expect.element(epoch).toBeVisible();
+  expect((await sharedView()).view.time).toBe(midpoint);
+});
+
 test("a preset supersedes a pending file read and Back restores the shared view atomically", async ({
   mount,
   root,
@@ -228,8 +254,8 @@ test("a preset supersedes a pending file read and Back restores the shared view 
 }) => {
   const url = location.href;
   onTestFinished(() => history.replaceState(null, "", url));
-  const { canvas } = await mount(390, 844, { view: presets.blue.view });
-  const { hash, view } = await sharedView();
+  const { canvas } = await mount(390, 844, { view: presets.blue.view, resolution: 0.25 });
+  const { hash } = await sharedView();
   await button("Views").click();
   await expect.element(button("Close views")).toHaveFocus();
   await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
@@ -248,15 +274,15 @@ test("a preset supersedes a pending file read and Back restores the shared view 
   );
   file.files = transfer.files;
   file.dispatchEvent(new Event("change", { bubbles: true }));
-  element(root, "[data-preset=classic]", HTMLButtonElement).click();
+  element(root, "[data-preset=echo]", HTMLButtonElement).click();
   await expect.poll(() => file.value).toBe("");
   await expect.element(canvas).toHaveFocus();
   await expect.element(panel).not.toBeVisible();
-  const exposureEV = input("exposure");
-  expect(exposureEV.valueAsNumber).toBe(presets.classic.view.exposureEV);
 
+  // Back must discard the draft even when focus moves after the clock disappears.
+  await page.getByRole("spinbutton", { name: /^Epoch/ }).fill("147.99719");
   history.back();
-  await expect.poll(() => exposureEV.valueAsNumber).toBe(view.exposureEV);
+  await expect.element(input("epoch")).not.toBeVisible();
   expect(location.hash).toBe(hash);
   location.hash = "#view=invalid";
   await expect.element(element(root, "#feedback", HTMLElement)).not.toBeEmptyDOMElement();
@@ -387,7 +413,8 @@ test("comparison keeps the camera, epoch and fixed radii through invalid and can
     original.exposureEV,
   ]);
   await button("Compare").click();
-  await setQuantity(/^Spin B/, 0.5);
+  // Closing the dialog blurs a dirty input after the original preview is restored.
+  await page.getByRole("spinbutton", { name: /^Spin B/ }).fill("0.5");
   remount();
   expect((await sharedView()).view.scene.space.spin).toBe(view.scene.space.spin);
 }, 20_000);

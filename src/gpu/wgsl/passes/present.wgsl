@@ -31,21 +31,32 @@ fn photographic_shoulder(radiance: vec3f, content_peak: f32) -> vec3f {
   if (peak <= 0.7) { return radiance; }
   // This branch has a positive denominator and joins the linear range with unit slope.
   let compressed = 1 - 0.09 / (peak - 0.4);
-  let whitening = 0.08 * (peak - compressed);
+  let excess = peak - compressed;
+  let whitening = 0.08 * excess * (excess / (excess + 2));
   return content_peak * compressed * (relative / peak + whitening) / (1 + whitening);
 }
 
-/** Convert signed sRGB to P3, clip negative P3 channels, then apply camera gains and exposure. */
+/** Reduce saturation along the line to D65 at constant luminance until the lowest primary is zero. */
+fn photographic_gamut(p3: vec3f) -> vec3f {
+  let low = min(min(p3.r, p3.g), p3.b);
+  if (low >= 0) { return p3; }
+  let y = dot(p3, vec3f(0.22897456, 0.69173852, 0.07928691));
+  if (y <= 0) { return vec3f(0); }
+  return (p3 - low) * (y / (y - low));
+}
+
+/** Resolve the destination gamut before applying camera gains and exposure. */
 fn display_radiance(rgb: vec3f, exposure: f32, content_peak: f32) -> vec3f {
-  let color = max(srgb_to_p3 * rgb, vec3f(0));
-  if (display.tone.w > 0) { return color; }
+  let p3 = srgb_to_p3 * rgb;
+  if (display.tone.w > 0) { return max(p3, vec3f(0)); }
   if (display.white.w > 0) {
     // Even at -18 EV and peak 4, the shoulder is neutral to f32 accuracy
     // at this scale. Evaluate the limit before the gains can overflow.
-    if (any(color > vec3f(1e16))) { return vec3f(content_peak); }
-    return photographic_shoulder(color * display.white.rgb * exposure, content_peak);
+    if (any(p3 > vec3f(1e16))) { return vec3f(content_peak); }
+    return photographic_shoulder(photographic_gamut(p3) * display.white.rgb * exposure, content_peak);
   }
   // Channel-wise radio compression with the gain folded into the denominator.
+  let color = max(p3, vec3f(0));
   return content_peak * (color / (color + content_peak / exposure));
 }
 

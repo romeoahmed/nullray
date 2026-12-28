@@ -144,7 +144,7 @@ fn trace_heat_segment(
           let momentum = mid.momentum;
           let constants = vec2f(heat_energy(flow, momentum.yzw), momentum.w);
           let times = vec2f(mid.time + cycles * period, mid.time);
-          transport = transfer_cell(transport, at, times, optical_frame.clock, constants,
+          transport = transfer_cell(transport, at, times, optical_frame.times[time_index].clock, constants,
             heat_tangent(flow, at, momentum), support, abs(h) * boundary.fraction, block, screen);
           if (!transport.valid) { return HeatSegment(initial, 0, attempt + 1, crossings, transport); }
           if (transport.transmission == 0) { kind = 5u; }

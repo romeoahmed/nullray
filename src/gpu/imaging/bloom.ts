@@ -2,7 +2,7 @@ import { compileShader } from "../device.ts";
 import source from "../wgsl/passes/bloom.wgsl?raw";
 
 /**
- * Create a glare pyramid with normalized kernels and equal weight per spatial octave.
+ * Create a glare pyramid with normalized kernels and a Moffat radial energy profile.
  *
  * @remarks
  * Borrows the device and owns the f32 downsampled and blended levels.
@@ -37,11 +37,15 @@ export async function createBloom(device: GPUDevice) {
   function pyramid(width: number, height: number) {
     using resources = new DisposableStack();
     const levels: Level[] = [];
-    // A fractional last octave changes the halo continuously during a resize.
-    const span = Math.max(1, Math.log2(height * 0.08));
+    // Mass outside radius r for β = 3/2. Assign each octave its share of
+    // the remaining light, truncating the last annulus at 8% of the frame.
+    const radius = Math.max(2, height * 0.08);
+    const tail = (r: number) => 1 / Math.hypot(1, r / (height * 0.004));
+    const cutoff = tail(radius);
+    const count = Math.ceil(Math.log2(radius));
     let w = width,
       h = height;
-    for (let i = 0; i < Math.ceil(span); i++) {
+    for (let i = 0; i < count; i++) {
       w = Math.max(1, Math.ceil(w / 2));
       h = Math.max(1, Math.ceil(h / 2));
       const allocate = () =>
@@ -65,13 +69,13 @@ export async function createBloom(device: GPUDevice) {
         }),
         (v) => v.destroy(),
       );
-      device.queue.writeBuffer(weight, 0, new Float32Array([Math.min(1, 1 / (span - i))]));
+      const remaining = tail(i === 0 ? 0 : 2 ** i);
+      const next = tail(Math.min(radius, 2 ** (i + 1)));
+      const fraction = (remaining - next) / (remaining - cutoff);
+      device.queue.writeBuffer(weight, 0, new Float32Array([fraction]));
       const texture = allocate();
-      const up = i + 1 === Math.ceil(span) || (w === 1 && h === 1) ? texture : allocate();
+      const up = i + 1 === count ? texture : allocate();
       levels.push({ texture, weight, up });
-      if (w === 1 && h === 1) {
-        break;
-      }
     }
     return { width, height, levels, resources: resources.move() };
   }

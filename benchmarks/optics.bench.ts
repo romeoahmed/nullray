@@ -69,7 +69,7 @@ test.for(workloads)("$id optical frame", async ({ id, view }, { device, bench, a
       samplesPerPixel: 1,
       coverage: imageCoverage(await readPixels(device, radiance)),
       scope:
-        "One center sample on reused optical resources. Excludes initialization, readback, bloom, overlays and presentation.",
+        "One instantaneous center ray per pixel on reused resources, without live filtering. Excludes initialization, readback, bloom, overlays and presentation.",
     },
     null,
     2,

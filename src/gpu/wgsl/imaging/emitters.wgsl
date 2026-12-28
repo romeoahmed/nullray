@@ -80,10 +80,12 @@ fn transfer_cell(
       let azimuth = event.direction.xy * inverseSqrt(cylindrical);
       let radial_span = width * tangent.chart.x;
       var phase_span = width * disk_drift(g, constants, cylindrical, orbit.shift, tangent.chart.z);
+      var time_span = width * tangent.chart.z;
       if (g.chart < 0) {
         let delta = kerr_delta(r, false);
         if (!(delta > 0)) { result.valid = false; return result; }
         phase_span -= 2 * orbit.shift / delta * radial_span;
+        time_span += 2 * (r * r + space.x * space.x) / delta * radial_span;
       }
       let x = (r - optical_frame.space.z) / (optical_frame.space.w - optical_frame.space.z);
       let envelope_gradient = (0.5 / x - 1 / (1 - x)) / (optical_frame.space.w - optical_frame.space.z);
@@ -92,23 +94,27 @@ fn transfer_cell(
       let strength = optical_frame.appearance.z * smoothstep(0.0, 0.25, cylindrical);
       cloud = disk_cloud(space, optical_frame.space.z, r, azimuth, nominal_height, event.time, omega, strength,
         vec3f(optical_frame.appearance.x, clock.xy),
-        vec3f(radial_span, phase_span, height_span));
+        vec4f(radial_span, phase_span, height_span, time_span), disk_pixel(r));
     }
     let density = exp(cloud.log_density);
     let corrugation = 1 + 0.4 * cloud.corrugation;
     let height = (nominal_height - 0.6 * cloud.corrugation) / corrugation;
     let column = envelope * optical_frame.space.z / r;
     let edges = column * column * optical_frame.material.w;
-    let alpha = optical_frame.material.y * exp(-0.5 * height * height) * density * edges
+    let vertical = exp(-0.5 * height * height);
+    let alpha = optical_frame.material.y * vertical * density * edges
       / (2.506628274631 * thickness * corrugation * r);
     let speed = disk_speed(g, tangent, orbit, frequency);
     if (!(speed >= 0)) { result.valid = false; return result; }
     absorption = alpha * speed;
     // An unilluminated exterior still attenuates light from behind the disk.
     if (light > 0) {
+      // Prescribed T⁴ falls from the local midplane into the cooler skin.
+      let heating = 1 - 0.5 * optical_frame.appearance.z * (1 - vertical);
+      // Weight the shared density and temperature field by opacity: 2.4 × 0.4 V.
       let temperature = optical_frame.appearance.y * disk_temperature(r)
-        * exp(cloud.log_temperature) * pow(light, 0.25);
-      let spectrum = cloud_spectrum(temperature, frequency, cloud.spread);
+        * exp(cloud.log_temperature + 0.96 * cloud.variance) * pow(light * heating, 0.25);
+      let spectrum = cloud_spectrum(temperature, frequency, cloud.variance);
       if (spectrum.a == 0) { result.valid = false; return result; }
       let angular = disk_response(g, tangent.affine, emitter, frequency, screen);
       if (angular.x == 0) { result.valid = false; return result; }
@@ -134,7 +140,7 @@ fn transfer_cell(
       let cutoff = plasma_cutoff(g, times.y);
       let frequency = jet_frequency(g, delta, side, constants, tangent, jet_expansion(height), beta, cutoff);
       if (!(frequency > 0)) { result.valid = false; return result; }
-      let jet_emission = light * jet_emissivity(optical_frame.jet_spectrum, frequency, density, cutoff, has_plasma());
+      let jet_emission = light * jet_emissivity(optical_frame.jet_spectrum, frequency, density, width, cutoff, has_plasma());
       emission += jet_emission;
       if (readout_mode != color_path) {
         result.frequency = peak_sample(result, vec3f(frequency, r, 4), jet_emission, absorption * dl);

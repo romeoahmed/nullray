@@ -1,5 +1,6 @@
 import type { SamplingMode } from "../../gpu/imaging/sampling.ts";
 import type { SourceAppearance } from "../../scene/appearance.ts";
+import { hasDiskStructure } from "../../scene/disk.ts";
 import { isPhotographic, isPolarimetric, isReference } from "../../scene/presentation.ts";
 import type { Presentation } from "../../scene/presentation.ts";
 import type { Scene } from "../../scene/scene.ts";
@@ -38,12 +39,19 @@ export function renderIntent(previous: RenderIntent | undefined, update: Update)
   // A collapsed canvas suspends playback just like a hidden document.
   const visible = update.visible && update.width > 0 && update.height > 0;
   const view = update.presentation.diagnostic;
+  // Scalar maps use surface kinematics only. Evolving volumes can still
+  // change which contribution dominates or where the ray terminates.
+  const { model } = scene.disk;
+  const stokes = view === "image" || isPolarimetric(view);
+  const volume = model === "prescribed" && appearance.diskThickness > 0;
+  const evolvingDisk =
+    model === "flare" || (hasDiskStructure(model) && appearance.diskStructure > 0);
   const animated =
     update.motion === "playing" &&
     !isReference(view) &&
-    (scene.jet !== null ||
-      (scene.plasma?.heating ?? 0) > 0 ||
-      (scene.disk.accretionRate === null && appearance.diskStructure > 0));
+    ((evolvingDisk && (stokes || volume)) ||
+      (scene.jet !== null && (stokes || view === "frequency")) ||
+      (scene.plasma?.heating ?? 0) > 0);
   return {
     ...update,
     visible,

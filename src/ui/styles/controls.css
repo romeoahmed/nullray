@@ -83,6 +83,19 @@
       cursor: default;
     }
   }
+  #echo-clock {
+    inline-size: 32rem;
+    margin-inline-start: auto;
+    padding-inline: 0.875rem;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    font-size: 0.8125rem;
+    & input[type="range"] {
+      grid-area: 1 / 2;
+    }
+    & input[type="number"] {
+      inline-size: 5.5rem;
+    }
+  }
   input[type="file"] {
     padding: 0;
     &::file-selector-button {

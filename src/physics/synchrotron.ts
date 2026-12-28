@@ -7,6 +7,7 @@ const pitchSteps = 2048;
 const electronSteps = 128;
 // The largest dimensionless argument is 5³. The omitted Bessel tail starts at e⁻¹²⁵.
 const extent = 5;
+const pitchScale = pitchSteps / extent ** 2;
 
 /** Simpson weight on a grid with an even number of intervals. */
 function weight(i: number, count: number): number {
@@ -48,17 +49,16 @@ function pitchKernel(t: number): number {
 /**
  * Integrate the p = 3 electron distribution after the substitution v = (Xu)³.
  * The second coordinate Y captures Razin suppression. At Y = 0 this also gives
- * the vacuum spectrum. Both axes run from zero to the cube root of the tail bound.
+ * the vacuum spectrum. One extra inverse Lorentz factor above the cooling
+ * break weighs the vacuum integrand by u^(3/2).
  */
-function electronIntegral(): (x: number, y: number) => number {
-  const scale = pitchSteps / extent ** 2;
-  const kernel = Float64Array.from({ length: pitchSteps + 1 }, (_, i) => pitchKernel(i / scale));
+function electronIntegral(kernel: Float64Array, cooled = false): (x: number, y: number) => number {
   const rule = Array.from({ length: electronSteps }, (_, i) => {
     const u = (i + 1) / electronSteps;
     return {
-      a: u * u * scale,
-      b: scale / u,
-      weight: (weight(i + 1, electronSteps) * u ** 3) / electronSteps,
+      a: u * u * pitchScale,
+      b: pitchScale / u,
+      weight: (weight(i + 1, electronSteps) * u ** (cooled ? 4.5 : 3)) / electronSteps,
     };
   });
   return (x, y) => {
@@ -88,10 +88,12 @@ const unitCoefficient =
   (solarGravitationalRadius * 100);
 const visibleNormalization = (1e-3 * visibleFrequency) / blackbodyXYZ(6500)[1];
 
-/** Source parameters that rescale the universal p = 3 table at each emission event. */
+/** Source parameters that rescale the universal synchrotron table at each emission event. */
 export interface JetSpectrum {
   readonly band: "visible" | "radio";
   readonly logScale: number;
+  /** Log of one gravitational time divided by t_syn(γ_min) at the reference field. */
+  readonly logCooling: number;
   readonly amplitude: number;
 }
 
@@ -110,6 +112,11 @@ export function jetSpectrum(jet: Jet, massSolar: number, frequencyGHz?: number):
   return {
     band: frequencyGHz === undefined ? "visible" : "radio",
     logScale: Math.fround(Math.log(frequency / critical)),
+    // Isotropic synchrotron loss time ≈ 7.75e8 / (B[G]² γ) seconds.
+    logCooling:
+      Math.log(massSolar) +
+      2 * Math.log(jet.field) +
+      Math.log(((solarGravitationalRadius / speedOfLight) * jet.gammaMin) / 7.75e8),
     amplitude: Math.fround(unitCoefficient * jet.density * massSolar * jet.field * normalization),
   };
 }
@@ -123,7 +130,10 @@ export const jetTableSize = 256;
  * increasing X along each row. The shader restores the analytic factor X⁴/x.
  */
 export function createJetTable(band: JetSpectrum["band"]): Float32Array<ArrayBuffer> {
-  const integral = electronIntegral();
+  const kernel = Float64Array.from({ length: pitchSteps + 1 }, (_, i) =>
+    pitchKernel(i / pitchScale),
+  );
+  const integral = electronIntegral(kernel);
   if (band === "radio") {
     const step = extent / (jetTableSize - 1);
     const table = new Float32Array(jetTableSize ** 2);
@@ -137,15 +147,21 @@ export function createJetTable(band: JetSpectrum["band"]): Float32Array<ArrayBuf
     return table;
   }
 
+  // Each half holds the spectrum for one slope. Their difference
+  // replaces just the electrons above the local cooling break.
+  const table = new Float32Array(jetTableSize * 6);
+  visibleSpectrum(table, integral);
+  visibleSpectrum(table.subarray(jetTableSize * 3), electronIntegral(kernel, true));
+  return table;
+}
+
+function visibleSpectrum(table: Float32Array, integral: ReturnType<typeof electronIntegral>) {
   // Resolve the vacuum edge once for all wavelengths of the color integral.
   const count = 1024;
   const edge = Float64Array.from({ length: count + 1 }, (_, i) =>
     integral((extent * i) / count, 0),
   );
   const cumulative = (x: number) => {
-    if (x >= extent ** 3) {
-      return 1;
-    }
     const root = Math.cbrt(x);
     const t = (root * count) / extent;
     const i = Math.min(Math.floor(t), count - 1);
@@ -153,9 +169,10 @@ export function createJetTable(band: JetSpectrum["band"]): Float32Array<ArrayBuf
       right = edge[i + 1] ?? NaN;
     return x * root * (left + (right - left) * (t - i));
   };
-  const table = new Float32Array(jetTableSize * 3);
+  // At ln x = 4 even the reddest wavelength is beyond 39 critical
+  // frequencies. Both slopes have reached their power-law asymptotes.
   for (let row = 0; row < jetTableSize; row++) {
-    const ratio = Math.exp(-10 + (20 * row) / (jetTableSize - 1));
+    const ratio = Math.exp(-10 + (14 * row) / (jetTableSize - 1));
     let x = 0,
       y = 0,
       z = 0;
@@ -171,5 +188,4 @@ export function createJetTable(band: JetSpectrum["band"]): Float32Array<ArrayBuf
     }
     table.set(xyzToLinearRGB([x, y, z]), row * 3);
   }
-  return table;
 }

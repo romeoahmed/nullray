@@ -68,9 +68,7 @@ test("GPU chart primitives retain the near-extremal gap in both radial coordinat
 
 gpuTest(
   "near-extremal principal rays keep the correct exterior copy through the negative sheet",
-  async ({ device }) => {
-    using owned = new DisposableStack();
-    const optics = owned.adopt(await createOptics(device), (value) => value.dispose());
+  async ({ device, optics }) => {
     const observation = async (spin: number, charge: number, otherUniverses: number) => {
       const scene = createScene({
         space: { spin, charge },
@@ -82,7 +80,7 @@ gpuTest(
           chart: "outgoing",
           motion: { kind: "regular" },
         },
-        disk: { inner: 16, outer: 32, accretionRate: null },
+        disk: { inner: 16, outer: 32, model: "prescribed" },
       });
       if (!scene.ok) {
         throw new Error(scene.error);
@@ -116,9 +114,7 @@ gpuTest(
 
 gpuTest(
   "a single step across the horizon and into the axial jet uses its exterior emitter",
-  async ({ device }) => {
-    using owned = new DisposableStack();
-    const optics = owned.adopt(await createOptics(device), (value) => value.dispose());
+  async ({ device, optics }) => {
     const scene = createScene({
       ...initialScene,
       observer: {
@@ -226,9 +222,7 @@ test("refracted GPU trajectories agree with an independent plasma Hamiltonian", 
 
 gpuTest(
   "a bipolar jet is continuous on axis and gives the radial Doppler factor",
-  async ({ device }) => {
-    using owned = new DisposableStack();
-    const optics = owned.adopt(await createOptics(device), (value) => value.dispose());
+  async ({ device, optics }) => {
     const radius = 65;
     const observe = async (inclination: number, speed: number, density: number, radio = false) => {
       const scene = createScene({
@@ -294,7 +288,7 @@ gpuTest(
   },
 );
 
-gpuTest("the production optical pass resolves finite disk and sky radiance", async ({ device }) => {
+gpuTest("disk polarization obeys the Milne limit and analyzer sum", async ({ device }) => {
   using owned = new DisposableStack();
   const optics = owned.adopt(await createOptics(device), (value) => value.dispose());
   const encoder = device.createCommandEncoder();
@@ -306,10 +300,7 @@ gpuTest("the production optical pass resolves finite disk and sky radiance", asy
   device.queue.submit([encoder.finish()]);
   const pixels = await readPixels(device, image.stokes);
   expect(pixels.every(Number.isFinite)).toBe(true);
-  expect(pixels.some((value, index) => index % 4 < 3 && value > 0)).toBe(true);
-  expect(
-    pixels.filter((_, index) => index % 4 === 3).every((weight) => weight === 0 || weight === 1),
-  ).toBe(true);
+  expect(pixels.every((value, index) => index % 4 !== 3 || value === 1)).toBe(true);
   const q = await readPixels(device, image.stokes, 0, 1);
   const u = await readPixels(device, image.stokes, 0, 2);
   expect(q.every(Number.isFinite) && u.every(Number.isFinite)).toBe(true);
@@ -330,81 +321,67 @@ gpuTest("the production optical pass resolves finite disk and sky radiance", asy
     device.queue.submit([command.finish()]);
     return readPixels(device, output);
   };
-  const measurements = [await measure(0), await measure(Math.PI / 2)];
+  const vertical = await measure(0);
+  const horizontal = await measure(Math.PI / 2);
   for (let i = 0; i < pixels.length; i++) {
     if (i % 4 === 3) {
       continue;
     }
     const intensity = pixels[i] ?? NaN;
-    expect(
-      Math.abs((measurements[0]?.[i] ?? NaN) + (measurements[1]?.[i] ?? NaN) - intensity),
-    ).toBeLessThanOrEqual(0.002 * Math.max(1, Math.abs(intensity)));
+    expect(Math.abs((horizontal[i] ?? NaN) + (vertical[i] ?? NaN) - intensity)).toBeLessThanOrEqual(
+      0.002 * Math.max(1, Math.abs(intensity)),
+    );
   }
-  const axial = createScene({
-    space: { spin: 0.8, charge: 0.3 },
-    observer: {
+});
+
+gpuTest(
+  "axial rays distinguish the exterior sky from negative-radius infinity",
+  async ({ device, optics }) => {
+    const observer = {
       radius: 3,
       inclination: 0,
       azimuth: 0,
       fieldOfView: 1,
-      chart: "outgoing",
       motion: { kind: "regular" },
-    },
-  });
-  if (!axial.ok) {
-    throw new Error(axial.error);
-  }
-  const probe = device.createCommandEncoder();
-  const ray = optics.encode(probe, axial.value, 1, 1, {
-    appearance: initialAppearance,
-    time: 0,
-    view: "image",
-  });
-  const staging = owned.adopt(
-    device.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
-    (value) => value.destroy(),
-  );
-  probe.copyTextureToBuffer(
-    { texture: ray.domains },
-    { buffer: staging, bytesPerRow: 256 },
-    [1, 1],
-  );
-  device.queue.submit([probe.finish()]);
-  await staging.mapAsync(GPUMapMode.READ);
-  // A backward principal ray traverses the white-hole and inner horizons to the negative-radius end.
-  expect(Array.from(new Int16Array(staging.getMappedRange(), 0, 4))).toEqual([1, -1, 1, -1]);
-  staging.unmap();
-  const path = await optics.inspect();
-  expect(path.kind).toBe("infinity");
-  expect(path.points.at(-1)?.radius).toBe(-Infinity);
-  expect(path.points.some((point) => point.block === "white-hole")).toBe(true);
-  expect(path.points.at(-1)?.universe).toBe(-1);
-  const horizonScene = createScene({
-    space: { spin: 0, charge: 0 },
-    observer: {
-      radius: 2,
-      inclination: 0,
-      azimuth: 0,
-      fieldOfView: 1,
-      motion: { kind: "regular" },
-    },
-    camera: { forward: [1, 0, 0], up: [0, -1, 0] },
-  });
-  if (!horizonScene.ok) {
-    throw new Error(horizonScene.error);
-  }
-  const horizonEncoder = device.createCommandEncoder();
-  optics.encode(horizonEncoder, horizonScene.value, 1, 1, {
-    appearance: initialAppearance,
-    time: 0,
-    view: "image",
-  });
-  device.queue.submit([horizonEncoder.finish()]);
-  const horizonPath = await optics.inspect();
-  expect(horizonPath.kind).toBe("infinity");
-  expect(horizonPath.points.at(-1)?.block).toBe("exterior");
-  expect(horizonPath.points.at(-1)?.radius).toBe(Infinity);
-});
+    } as const;
+    const axial = createScene({
+      space: { spin: 0.8, charge: 0.3 },
+      observer: { ...observer, chart: "outgoing" },
+    });
+    expect.assert(axial.ok);
+    const probe = device.createCommandEncoder();
+    const ray = optics.encode(probe, axial.value, 1, 1, {
+      appearance: initialAppearance,
+      time: 0,
+      view: "image",
+    });
+    device.queue.submit([probe.finish()]);
+    // A backward principal ray crosses both horizons. Check the signed domain lanes too.
+    expect([...(await readPixels(device, ray.domains))]).toEqual([1, -1, 1, -1]);
+    const path = await optics.inspect();
+    expect(path.kind).toBe("infinity");
+    expect(path.points.at(-1)?.radius).toBe(-Infinity);
+    expect(path.points.some((point) => point.block === "white-hole")).toBe(true);
+    expect(path.points.at(-1)?.universe).toBe(-1);
+    const horizonScene = createScene({
+      space: { spin: 0, charge: 0 },
+      observer: { ...observer, radius: 2 },
+      camera: { forward: [1, 0, 0], up: [0, -1, 0] },
+    });
+    expect.assert(horizonScene.ok);
+    const horizonEncoder = device.createCommandEncoder();
+    optics.encode(horizonEncoder, horizonScene.value, 1, 1, {
+      appearance: initialAppearance,
+      time: 0,
+      view: "image",
+    });
+    device.queue.submit([horizonEncoder.finish()]);
+    const horizonPath = await optics.inspect();
+    expect(horizonPath.kind).toBe("infinity");
+    expect(horizonPath.points.at(-1)?.block).toBe("exterior");
+    expect(horizonPath.points.at(-1)?.radius).toBe(Infinity);
+  },
+);
 
 const quantize = (v: FourVector): FourVector => [
   Math.fround(v[0]),

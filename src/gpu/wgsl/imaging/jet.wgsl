@@ -73,18 +73,22 @@ fn jet_frequency(
 fn jet_density(g: KerrGeometry, epoch: f32, height: f32, width: f32, beta: f32, clock: vec2f) -> f32 {
   let base = optical_frame.jet.x;
   let event = ingoing_event(optical_space(), g, epoch);
-  let flow_phase = (event.time - (height - base) / beta) / (4 * base);
+  // At large |z| the ingoing time tends to t + |z|. Recover the
+  // prescribed outflow speed there without a singular horizon clock.
+  let flow_phase = (event.time - (height - base) * (1 + 1 / beta)) / (4 * base);
   let winding = principal_angle(clock.x + flow_phase + 1.5 * log(height / base));
   let knots_phase = clock.y + flow_phase;
   let rotation = vec2f(cos(winding), sin(winding));
   let bend = 0.13 * (1 - base / height) * rotation;
   let point = sqrt(g.radius * g.radius + g.spin * g.spin) / width * event.direction.xy;
   let shell_radius = length(point - bend);
-  let core = 0.16 * exp(-10 * shell_radius * shell_radius);
+  let core = 0.23 * exp(-10 * shell_radius * shell_radius);
   let sheath = exp(-18 * (shell_radius - 0.68) * (shell_radius - 0.68));
   let rotating = vec2f(dot(point, rotation), dot(point, vec2f(-rotation.y, rotation.x)));
-  let knots = exp(2.5 * field_noise(vec3f((3 / 0.68) * rotating, 1.5 * knots_phase))
-    + 0.75 * field_noise(vec3f((10 / 0.68) * point, 5 * knots_phase)));
+  let filaments = field_noise(vec3f((3 / 0.68) * rotating, 1.5 * knots_phase));
+  let compression = field_pair(vec3f(1.5 * rotating, 5 * knots_phase - 0.45 * shell_radius)).y;
+  let knots = exp(1.8 * filaments + 1.2 * compression
+    + 0.65 * field_noise(vec3f((10 / 0.68) * point, 5 * knots_phase)));
   let outer = optical_frame.jet.y;
   let taper = smoothstep(base, 1.8 * base, height) * (1 - smoothstep(0.55 * outer, outer, g.radius));
   let boundary = 1 - smoothstep(1.05, 1.35, shell_radius);
@@ -93,7 +97,7 @@ fn jet_density(g: KerrGeometry, epoch: f32, height: f32, width: f32, beta: f32, 
 }
 
 /**
- * Estimate local changes of both advected noise coordinates. The shear is
+ * Estimate local changes of the advected noise coordinates. The shear is
  * |d log β| from the same transverse speed law as the emissivity. Resolve
  * about one lattice spacing per interval, with two ordered midpoint cells.
  */
@@ -120,9 +124,14 @@ fn jet_limit(r: f32, direction: vec3f, radial_speed: f32, direction_rate: vec3f,
         + transverse * (abs(r * r / equator - slope) * radial_speed / r + slope * abs(direction_rate.z / direction.z));
       let flow = jet_speed(transverse);
       let shear = flow.y * speed;
-      let phase = (time_speed + equator * chart_rate + (height_rate + (height - base) * shear) / flow.x) / (4 * base);
+      let phase = (time_speed + equator * chart_rate + height_rate
+        + (height_rate + (height - base) * shear) / flow.x) / (4 * base);
       let winding = phase + 1.5 * height_rate / height;
-      let knot_speed = max((10 / 0.68) * speed + 5 * phase, (3 / 0.68) * (speed + transverse * winding) + 1.5 * phase);
+      let rotating = speed + transverse * winding;
+      let shell = rotating + 0.13 * base * height_rate / (height * height);
+      let compression = 1.5 * rotating + 5 * phase + 0.45 * shell;
+      let knot_speed = max(compression, max((10 / 0.68) * speed + 5 * phase,
+        (3 / 0.68) * rotating + 1.5 * phase));
       let rate = max(knot_speed, 16 * max(height_rate / height, radial_speed / min(r, outer - base)));
       if (rate > 0) { step_length = min(step_length, 1 / rate); }
     }

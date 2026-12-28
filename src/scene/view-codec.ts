@@ -8,6 +8,7 @@ import {
   viewChoices,
 } from "./presentation.ts";
 import { createScene, sceneInput } from "./scene.ts";
+import { validEpoch } from "./view.ts";
 import type { SavedView } from "./view.ts";
 
 /** Canonical schema-1 data for links, local bookmarks, photographs and measurements. */
@@ -70,23 +71,26 @@ export function decodeView(fragment: string): ViewResult | { readonly kind: "emp
 
 /** Validate one external schema-1 record, including the coupled scene and detector mode. */
 export function decodeViewInput(data: unknown): ViewResult {
-  if (
-    !record(data) ||
-    data.version !== 1 ||
-    !record(data.space) ||
-    !record(data.observer) ||
-    !record(data.disk)
-  ) {
+  if (!record(data) || data.version !== 1 || !record(data.space) || !record(data.observer)) {
     return invalid;
   }
   const { spin, charge } = data.space;
   const { radius, inclination, azimuth, fieldOfView, chart, motion } = data.observer;
-  const { inner, outer, accretionRate } = data.disk;
-  const { camera, massSolar, jet, plasma } = data;
-  const { exposureEV, whiteBalance, display, time, diagnostic, bloom, navigation, analyzer } = data;
+  const { camera, massSolar, disk, jet, plasma } = data;
+  const {
+    exposureEV,
+    shutter,
+    whiteBalance,
+    display,
+    time,
+    diagnostic,
+    bloom,
+    navigation,
+    analyzer,
+  } = data;
   if (
     // Schema 1 stores every field; scene construction would otherwise default a missing one.
-    [chart, motion, camera, jet, plasma].includes(undefined) ||
+    [chart, motion, camera, disk, jet, plasma].includes(undefined) ||
     !finite(spin) ||
     !finite(charge) ||
     !finite(radius) ||
@@ -94,17 +98,13 @@ export function decodeViewInput(data: unknown): ViewResult {
     !finite(azimuth) ||
     !finite(fieldOfView) ||
     !finite(massSolar) ||
-    (accretionRate !== null && !finite(accretionRate)) ||
-    (inner !== "isco" && !finite(inner)) ||
-    !finite(outer) ||
     !oneOf(navigation, viewChoices.navigation) ||
+    !displayValue("shutter", shutter) ||
     !displayValue("bloom", bloom) ||
     !analyzerValue(analyzer) ||
     !displayValue("exposure", exposureEV) ||
     !displayValue("white-balance", whiteBalance) ||
-    !finite(time) ||
-    time < 0 ||
-    !Number.isFinite(Math.fround(time)) ||
+    !validEpoch(time) ||
     !oneOf(display, viewChoices.display) ||
     !oneOf(diagnostic, viewChoices.diagnostic)
   ) {
@@ -119,7 +119,7 @@ export function decodeViewInput(data: unknown): ViewResult {
     space: { spin, charge },
     observer: { radius, inclination, azimuth, fieldOfView, chart, motion },
     massSolar,
-    disk: { inner, outer, accretionRate },
+    disk,
     jet,
     plasma,
   });
@@ -136,6 +136,7 @@ export function decodeViewInput(data: unknown): ViewResult {
       scene: scene.value,
       appearance: appearance.value,
       exposureEV,
+      shutter,
       whiteBalance,
       bloom,
       navigation,

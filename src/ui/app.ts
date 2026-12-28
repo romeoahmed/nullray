@@ -1,6 +1,6 @@
 import { createRenderClient } from "../runtime/client.ts";
 import type { CompletedFrame, RenderEvent } from "../runtime/protocol.ts";
-import { isPhotographic } from "../scene/presentation.ts";
+import { isPhotographic, isReference } from "../scene/presentation.ts";
 import { framePreset } from "../scene/presets.ts";
 import { initialSession, transition } from "../scene/session.ts";
 import type { Action, Session } from "../scene/session.ts";
@@ -17,6 +17,7 @@ import { bindInspector } from "./inspector.ts";
 import { bindLibrary } from "./library.ts";
 import { bindNavigation } from "./navigation.ts";
 import { bindPhotograph } from "./photograph.ts";
+import { bindQuantity } from "./quantity.ts";
 import { bindReadouts, geometryLabel, observationLabel } from "./readouts.ts";
 
 /** Hide the interface while preserving one keyboard and pointer route back. */
@@ -106,11 +107,22 @@ export function mountApp(root: HTMLElement, restored?: Session): () => Session {
     height = 0;
   const hdr = () =>
     session.view.display === "hdr" || (session.view.display === "auto" && highRange.matches);
-  const snapshot = (): SavedView => ({
-    ...session.view,
-    time: completed?.time ?? session.view.time,
-  });
+  const visibleEpoch = () => completed?.time ?? session.view.time;
+  const snapshot = (): SavedView => ({ ...session.view, time: visibleEpoch() });
   const focusView = bindFocusView(root, canvas, signal);
+  const clock = text("echo-clock");
+  const epochInput = element(clock, 'input[type="number"]', HTMLInputElement);
+  const setEpoch = bindQuantity(
+    root,
+    "epoch",
+    (value) => {
+      // Back can hide the clock before the old field loses focus.
+      if (!clock.hidden) {
+        dispatch({ type: "epoch", value });
+      }
+    },
+    signal,
+  );
   const syncReadouts = bindReadouts(root);
   const syncCurve = bindCriticalCurve(root);
   const syncControls = bindControls(root, () => session, dispatch, signal);
@@ -159,7 +171,14 @@ export function mountApp(root: HTMLElement, restored?: Session): () => Session {
     inspector.close();
   });
 
-  function syncStatus() {
+  // Only explicit time changes may replace a number that is still being edited.
+  function syncEpoch(time?: number) {
+    if (!clock.hidden && (time !== undefined || document.activeElement !== epochInput)) {
+      setEpoch(time ?? visibleEpoch());
+    }
+  }
+
+  function syncStatus(time?: number) {
     const frame = completed?.revision === revision ? completed : undefined;
     const { view } = session;
     const playing = session.motion === "playing";
@@ -170,6 +189,9 @@ export function mountApp(root: HTMLElement, restored?: Session): () => Session {
     inspect.disabled = compare.disabled = focusView.disabled = failed;
     photo.disabled = failed || !isPhotographic(view.diagnostic);
     const photographing = session.motion === "refining" && !failed;
+    clock.hidden =
+      view.scene.disk.model !== "flare" || isReference(view.diagnostic) || photographing || failed;
+    syncEpoch(time);
     photo.ariaExpanded = String(photographing);
     photoRequests(photographing);
     observation.textContent = observationLabel(phase, session.motion, frame);
@@ -217,8 +239,7 @@ export function mountApp(root: HTMLElement, restored?: Session): () => Session {
         detail.textContent = "";
         break;
       case "frame":
-        // A playback tick with an unchanged raster advances the snapshot
-        // epoch without changing any controls or live region.
+        // A playback tick with an unchanged raster needs no status announcement.
         if (
           session.motion === "playing" &&
           completed?.revision === event.revision &&
@@ -226,6 +247,7 @@ export function mountApp(root: HTMLElement, restored?: Session): () => Session {
           completed.height === event.height
         ) {
           completed = event;
+          syncEpoch();
           return;
         }
         phase = "ready";
@@ -260,7 +282,7 @@ export function mountApp(root: HTMLElement, restored?: Session): () => Session {
   function update(time?: number) {
     revision = client.update(session, hdr(), !document.hidden, width, height, time);
     inspector.refresh();
-    syncStatus();
+    syncStatus(time);
   }
 
   function dispatch(action: Action) {
@@ -270,10 +292,10 @@ export function mountApp(root: HTMLElement, restored?: Session): () => Session {
       // Freeze the last image the UI actually received, even with a newer live
       // submission in flight. A restore explicitly supplies its own clock.
       const epoch =
-        action.type === "restore"
-          ? action.value.time
+        action.type === "restore" || action.type === "epoch"
+          ? next.value.view.time
           : session.motion === "playing" && next.value.motion !== "playing"
-            ? snapshot().time
+            ? visibleEpoch()
             : undefined;
       session = next.value;
       if (epoch !== undefined) {
@@ -284,6 +306,8 @@ export function mountApp(root: HTMLElement, restored?: Session): () => Session {
         inspector.close();
       }
       update(epoch);
+    } else if (action.type === "epoch") {
+      setEpoch(visibleEpoch());
     }
     syncControls();
   }
@@ -328,8 +352,8 @@ export function mountApp(root: HTMLElement, restored?: Session): () => Session {
   retry.addEventListener(
     "click",
     () => {
-      if (!client.retry()) {
-        history.replaceState(null, "", encodeView(snapshot()));
+      if (!client.retry(session.view.time)) {
+        history.replaceState(null, "", encodeView(session.view));
         location.reload();
       }
     },

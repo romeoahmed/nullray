@@ -1,6 +1,8 @@
 import { matchingAccretionRate } from "../physics/disk.ts";
 import type { Jet } from "../physics/jet.ts";
 import { oneOf } from "../scene/decode.ts";
+import { diskModels, hasDiskStructure } from "../scene/disk.ts";
+import type { Disk } from "../scene/disk.ts";
 import { initialJet } from "../scene/jet.ts";
 import { initialPlasma } from "../scene/plasma.ts";
 import type { PhysicalObserver } from "../scene/preparation.ts";
@@ -13,6 +15,15 @@ import { diskLimitText } from "./readouts.ts";
 
 const degrees = (radians: number) => (radians * 180) / Math.PI;
 const radians = (angle: number) => (angle * Math.PI) / 180;
+
+const emissionHints = {
+  prescribed:
+    "Zero height gives an opaque surface. A disk with finite thickness emits and absorbs light throughout its volume.",
+  plunge:
+    "The gas drifts inward across the ISCO under finite stress. Peak temperature refers to the circular disk.",
+  flare:
+    "The pulse peaks halfway across the annulus at ingoing time zero. Scrub Epoch to follow its images.",
+};
 
 // Touch drags on a native range can continue without matching :active.
 // Follow capture on both panels, including release after pointercancel.
@@ -250,14 +261,25 @@ export function bindControls(
   );
   select(
     "disk-mode",
-    ["prescribed", "steady"],
-    ({ view }) => (view.scene.disk.accretionRate === null ? "prescribed" : "steady"),
-    ({ view: { scene, appearance } }, mode) => {
-      const accretionRate =
-        mode === "steady"
-          ? matchingAccretionRate(scene.prepared.disk, scene.massSolar, appearance.diskTemperature)
-          : null;
-      return { type: "scene", value: { ...scene, disk: { ...scene.disk, accretionRate } } };
+    diskModels,
+    ({ view }) => view.scene.disk.model,
+    ({ view: { scene, appearance } }, model) => {
+      const { outer } = scene.disk;
+      const inner = model === "plunge" ? "isco" : scene.disk.inner;
+      const disk: Disk =
+        model === "steady"
+          ? {
+              model,
+              inner,
+              outer,
+              accretionRate: matchingAccretionRate(
+                scene.prepared.disk,
+                scene.massSolar,
+                appearance.diskTemperature,
+              ),
+            }
+          : { model, inner, outer };
+      return { type: "scene", value: { ...scene, disk } };
     },
   );
   select(
@@ -280,7 +302,11 @@ export function bindControls(
     range(
       id,
       ({ view: { scene } }) =>
-        key === "accretionRate" ? scene.disk.accretionRate : scene.prepared.disk[key],
+        key === "accretionRate"
+          ? scene.disk.model === "steady"
+            ? scene.disk.accretionRate
+            : null
+          : scene.prepared.disk[key],
       ({ view: { scene } }, value) => ({
         type: "scene",
         value: { ...scene, disk: { ...scene.disk, [key]: value } },
@@ -373,6 +399,11 @@ export function bindControls(
     (_, value) => ({ type: "exposure", value }),
   );
   range(
+    "shutter",
+    ({ view }) => view.shutter,
+    (_, value) => ({ type: "shutter", value }),
+  );
+  range(
     "white-balance",
     ({ view }) => view.whiteBalance,
     (_, value) => ({ type: "white-balance", value }),
@@ -408,8 +439,12 @@ export function bindControls(
   const text = (id: string) => element(root, `#${id}`, HTMLElement);
   const row = (id: string) => element(root, `.quantity:has(#${id})`, HTMLDivElement);
   const angle = row("analyzer-angle");
+  const edgeMode = element(root, "#inner-mode", HTMLSelectElement);
   const inner = row("disk-inner");
   const depth = row("disk-optical-depth");
+  const structure = row("disk-structure");
+  const thickness = row("disk-thickness");
+  const emissionHint = text("emission-hint");
   const prescribed = text("prescribed");
   const steady = text("steady");
   const diskHint = text("disk-hint");
@@ -419,6 +454,7 @@ export function bindControls(
   const endpoint = text("endpoint");
   const controls = (selector: string) =>
     root.querySelectorAll<HTMLInputElement | HTMLSelectElement>(selector);
+  const shutter = controls(".quantity:has(#shutter) input");
   const colors = controls(".quantity:has(#white-balance) input");
   const photo = controls(".quantity:has(#exposure,#bloom) input");
   const polarimetry = root.querySelectorAll<HTMLOptionElement>(
@@ -427,15 +463,21 @@ export function bindControls(
   const analyzer = controls("#analyzer-mode,.quantity:has(#analyzer-angle) input");
   sync.push(({ view }) => {
     const { prepared, disk, plasma } = view.scene;
-    const { inner: edge, outer } = prepared.disk;
+    const { outer } = prepared.disk;
     const { point } = prepared.geometry;
     endpoint.textContent = `Observer at r = ${decimal(point.radius)} M, θ = ${decimal(degrees(point.inclination))}° in the ${point.chart} chart.`;
-    const physical = disk.accretionRate !== null;
     inner.hidden = disk.inner === "isco";
-    depth.hidden = view.appearance.diskThickness === 0;
-    prescribed.hidden = physical;
-    steady.hidden = !physical;
-    diskHint.textContent = `Emitting from ${decimal(edge)} to ${decimal(outer)} M. ${diskLimitText(view.scene)}`;
+    edgeMode.disabled = disk.model === "plunge";
+    structure.hidden = !hasDiskStructure(disk.model);
+    thickness.hidden = disk.model !== "prescribed";
+    depth.hidden = thickness.hidden || view.appearance.diskThickness === 0;
+    const isSteady = disk.model === "steady";
+    prescribed.hidden = isSteady;
+    steady.hidden = !isSteady;
+    if (!isSteady) {
+      emissionHint.textContent = emissionHints[disk.model];
+    }
+    diskHint.textContent = `Emitting from ${decimal(prepared.emittingEdge)} to ${decimal(outer)} M. ${diskLimitText(view.scene)}`;
     if (prepared.peakTemperature !== null) {
       steadyHint.textContent = `Peak effective temperature ${decimal(prepared.peakTemperature, 5)} K. The smooth opaque surface has zero torque at the inner edge. Lower exposure for hot disks.`;
     }
@@ -447,6 +489,9 @@ export function bindControls(
     }
     const photograph = isPhotographic(view.diagnostic);
     const radio = view.diagnostic === "image" && plasma !== null;
+    for (const input of shutter) {
+      input.disabled = view.diagnostic !== "image";
+    }
     for (const input of colors) {
       input.disabled = !photograph || radio;
     }

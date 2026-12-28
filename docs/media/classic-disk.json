@@ -14,8 +14,8 @@
     "massSolar": 1000000,
     "observer": {
       "radius": 65,
-      "inclination": 1.51,
-      "fieldOfView": 0.34,
+      "inclination": 1.491,
+      "fieldOfView": 0.337,
       "chart": "ingoing",
       "motion": {
         "kind": "zamo"
@@ -24,29 +24,30 @@
     },
     "camera": {
       "forward": [-1, 0, 0],
-      "up": [0, -0.9872272833756269, 0.15931820661424598]
+      "up": [0, -0.992197667229329, 0.12467473338522769]
     },
     "disk": {
       "inner": 6,
-      "outer": 14,
-      "accretionRate": null
+      "outer": 21,
+      "model": "prescribed"
     },
     "jet": null,
     "plasma": null,
     "appearance": {
-      "diskTemperature": 3000,
+      "diskTemperature": 3100,
       "diskStructure": 1,
-      "diskThickness": 0.017999999225139618,
-      "diskOpticalDepth": 1.2000000476837158,
+      "diskThickness": 0.014999999664723873,
+      "diskOpticalDepth": 0.8600000143051147,
       "otherUniverses": 0,
-      "skyBrightness": 0.003000000026077032
+      "skyBrightness": 0.0010999999940395355
     },
     "navigation": "orbit",
     "display": "auto",
-    "time": 0,
-    "exposureEV": 6,
-    "whiteBalance": 5500,
-    "bloom": 0.16,
+    "time": 258,
+    "exposureEV": 5.9,
+    "shutter": 0,
+    "whiteBalance": 9800,
+    "bloom": 0.15,
     "diagnostic": "image",
     "analyzer": null
   },
@@ -59,7 +60,11 @@
       "name": "Halton",
       "bases": [2, 3],
       "first": 0,
-      "center": [0.4921875, 0.4783950617283951]
+      "center": [0.4921875, 0.4783950617283951],
+      "shutter": {
+        "rule": "stratified midpoint",
+        "orderBase": 5
+      }
     },
     "coverage": {
       "pixels": 8294400,

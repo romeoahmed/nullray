@@ -20,11 +20,11 @@ Open the URL printed by Vite. Choose **Views → Classic disk** and then **Inspe
 [Follow a ray and save a photograph](docs/first-observation.md) · [Controls](docs/design/experience.md) · [Model and limits](docs/validation/coverage.md)
 
 <details>
-<summary>See a hotter disk with two jets</summary>
+<summary>See the blue jets above and below a Kerr disk</summary>
 
-![A blue accretion flow and two narrow jets against a gravitationally lensed star field.](docs/media/blue-accretion-flow.png)
+![A warm, tilted disk crosses two blue jets. A thin arc of light wraps around the dark center.](docs/media/blue-jets.png)
 
-[Blue accretion flow](docs/media/blue-accretion-flow.png) · [Settings and sample report (JSON)](docs/media/blue-accretion-flow.json) · 4K (3840 × 2160) · 64 samples per pixel · SDR Display P3
+[Blue jets](docs/media/blue-jets.png) · [Settings and sample report (JSON)](docs/media/blue-jets.json) · 4K (3840 × 2160) · 64 samples per pixel · SDR Display P3
 
 </details>
 
@@ -32,7 +32,10 @@ To revisit either photograph, save its JSON file and choose **Views → Open pho
 
 ## What the image means
 
-The observer's position and velocity affect which light arrives and at what frequency. A bright arc can be another image of the disk. Its outline alone cannot locate the event horizon. Try **Views → Capture boundary** to compare a vacuum capture mask with a [critical curve](docs/physics/spacetime.md#vacuum-critical-curve) computed from photon orbits.
+The observer's position and velocity affect which light arrives and at what frequency. A bright arc can be another image of the disk. Its outline alone cannot locate the event horizon. Use **Views → Capture boundary** to compare a vacuum capture mask with a [critical curve](docs/physics/spacetime.md#vacuum-critical-curve) computed from photon orbits.
+
+- In **Views → Light echo**, move **Epoch** from 143 to 148 M to see the same flare arrive along two paths.
+- In **Views → Inside the ISCO**, the emitting surface extends inside the innermost stable circular orbit. Set **Settings → Detector → Shutter time** from 1.25 M to zero to compare the time average with an instantaneous image.
 
 Each scene uses a fixed geometry and prescribed matter distributions. You can explore other spacetime regions, linear polarization in vacuum and refraction at a single radio frequency. [Coverage](docs/validation/coverage.md) describes which predictions have independent checks and where the calculation can fail.
 

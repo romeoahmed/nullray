@@ -3,7 +3,7 @@ import type { Bookmark } from "../scene/bookmarks.ts";
 import type { SavedView } from "../scene/view.ts";
 import { element } from "./elements.ts";
 
-const storageKey = "nullray.views.v1";
+const storageKey = "nullray.bookmarks.v1";
 
 /**
  * Bind the browser-local view library under the caller's abort signal.

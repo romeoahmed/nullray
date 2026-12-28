@@ -34,6 +34,11 @@
         >
           <span class="orbit-mark" aria-hidden="true"></span>NULLRAY
         </button>
+        <div class="quantity" id="echo-clock" hidden>
+          <label for="epoch">Epoch</label>
+          <span class="value"><input type="number" step="any" required />M</span>
+          <input id="epoch" type="range" min="136" max="186" step="0.05" />
+        </div>
         <div class="header-actions">
           <button
             type="button"
@@ -265,6 +270,8 @@
                   ><select id="disk-mode">
                     <option value="prescribed">Prescribed temperature</option>
                     <option value="steady">Steady thin disk</option>
+                    <option value="plunge">Plunging surface</option>
+                    <option value="flare">Orbiting flare</option>
                   </select>
                 </div>
                 <div class="field">
@@ -306,10 +313,7 @@
                     <span class="value"><input type="number" step="any" required /></span>
                     <input id="disk-optical-depth" type="range" min="0.1" max="30" step="0.1" />
                   </div>
-                  <p id="emission-hint" class="hint">
-                    Zero height selects an opaque equatorial surface. A finite height adds
-                    absorption and emission through the disk.
-                  </p>
+                  <p id="emission-hint" class="hint"></p>
                 </div>
                 <div id="steady" class="fields">
                   <div class="quantity">
@@ -486,6 +490,22 @@
                 <span class="value"><input type="number" step="any" required />EV</span>
                 <input id="exposure" type="range" min="-18" max="6" step="0.1" />
               </div>
+              <div class="quantity">
+                <label for="shutter">Shutter time</label>
+                <span class="value"><input type="number" step="any" required />M</span>
+                <input
+                  id="shutter"
+                  type="range"
+                  min="0"
+                  max="32"
+                  step="0.25"
+                  aria-describedby="shutter-hint"
+                />
+              </div>
+              <p class="hint" id="shutter-hint">
+                Pause or take a photograph to average light across this interval. Zero freezes
+                motion.
+              </p>
               <div class="quantity">
                 <label for="white-balance">White balance</label>
                 <span class="value"><input type="number" step="any" required />K</span>

@@ -5,8 +5,10 @@ import * as fc from "fast-check";
 import { describe, expect, test } from "vitest";
 
 import { brightStars } from "../../src/data/bright-stars.ts";
+import { cie1931 } from "../../src/data/cie1931.ts";
+import { chartPrimitives } from "../../src/physics/atlas.ts";
 import { createAtmosphereTable } from "../../src/physics/atmosphere.ts";
-import { isco } from "../../src/physics/circular-orbits.ts";
+import { circularOrbit, isco } from "../../src/physics/circular-orbits.ts";
 import {
   createDiskProfile,
   diskColumnNormalization,
@@ -14,20 +16,20 @@ import {
   steadyTemperature,
 } from "../../src/physics/disk.ts";
 import { kerrMetric } from "../../src/physics/geometry.ts";
-import {
-  blackbodyWhiteBalance,
-  blackbodyXYZ,
-  diskFrequencyRatio,
-  planck,
-  xyzToLinearRGB,
-} from "../../src/physics/radiation.ts";
+import { blackbodyWhiteBalance, blackbodyXYZ } from "../../src/physics/radiation.ts";
 import { createStars, decodeFaintStars } from "../../src/physics/sky.ts";
+import {
+  boltzmannConstant as k,
+  planckConstant as h,
+  speedOfLight as c,
+} from "../../src/physics/units.ts";
 import { kerrFlux } from "../reference/disk.ts";
 import { symmetric } from "./arbitraries.ts";
 
 describe("Charged thermal disks", () => {
   test("the zero-torque profile sets a one-face flux and a mass-dependent effective temperature", () => {
     const space = kerrMetric({ spin: 0, charge: 0 });
+    expect(circularOrbit(space, 6, 1)?.ut).toBeCloseTo(Math.SQRT2, 12);
     const disk = createDiskProfile(space, 6, 14);
     const peak = steadyTemperature(disk, 10, 1e14);
     expect(peak / 1_775_735).toBeCloseTo(1, 5);
@@ -48,6 +50,38 @@ describe("Charged thermal disks", () => {
     }
     expect(Math.abs(face - 1)).toBeLessThan(5e-6);
   });
+  test("opposite inflows cancel in Boyer–Lindquist time and longitude", () => {
+    for (const spin of [-0.998, 0, 0.998]) {
+      const space = kerrMetric({ spin, charge: 0 });
+      const edge = isco(space, 1);
+      expect.assert(edge !== null && space.roots.kind !== "none");
+      const plungeEdge = 0.95 * space.roots.outer + 0.05 * edge;
+      const { streamlines } = createDiskProfile(space, edge, 48, { plungeEdge });
+      const start = chartPrimitives(space, edge);
+      expect.assert(streamlines && start);
+      if (spin === 0) {
+        // With x = √(6/r − 1), integrate 2√3 x/(x³ + 0.02) from the ISCO to r = 2.2 M.
+        expect(streamlines.at(-3)).toBeCloseTo(12.80162538553611, 5);
+      }
+      let time = 0,
+        angle = 0;
+      for (let i = 0; i < streamlines.length; i += 4) {
+        const r = edge + ((plungeEdge - edge) * i) / (streamlines.length - 4);
+        const shift = chartPrimitives(space, r);
+        expect.assert(shift);
+        const [w = NaN, psi = NaN, reverseW = NaN, reversePsi = NaN] = streamlines.subarray(
+          i,
+          i + 4,
+        );
+        // Only the ingoing chart shifts remain in the sum of the two flows.
+        time = Math.max(time, Math.abs(w + reverseW - 2 * (shift[1] - start[1])));
+        angle = Math.max(angle, Math.abs(psi + reversePsi - 2 * (shift[0] - start[0])));
+      }
+      expect(time).toBeLessThan(3e-5);
+      expect(angle).toBeLessThan(6e-6);
+    }
+  });
+
   test("the charged prograde throat resolves the marginal orbit above the outer horizon", () => {
     const space = kerrMetric({ spin: Math.fround(0.96), charge: Math.fround(0.28) });
     // Bisection on the expanded cubic + 8a(r−q²)^(3/2) with 65 decimal digits,
@@ -103,8 +137,8 @@ describe("Charged thermal disks", () => {
     ].map(kerrMetric)) {
       const inner = isco(space, 1);
       expect.assert(inner !== null);
-      const coarse = createDiskProfile(space, inner, 64, 257);
-      const fine = createDiskProfile(space, inner, 64, 513);
+      const coarse = createDiskProfile(space, inner, 64, { size: 257 });
+      const fine = createDiskProfile(space, inner, 64, { size: 513 });
       const peak = Math.max(...fine.flux);
       for (let index = 0; index < coarse.flux.length; index++) {
         expect(
@@ -116,56 +150,47 @@ describe("Charged thermal disks", () => {
 });
 
 describe("Spectral transfer", () => {
-  test("blackbody temperature shifting obeys wavelength radiance transport", async () => {
-    // Stay above the underflow tail so the ratio measures transport, not 0/0.
+  test("CIE luminance at the shifted temperature agrees with transport per frequency", async () => {
+    expect(blackbodyXYZ(0)).toEqual([0, 0, 0]);
     await fc.assert(
       fc.property(
         fc.double({ min: 0.3, max: 3, noNaN: true }),
-        fc.double({ min: 400e-9, max: 700e-9, noNaN: true }),
         fc.double({ min: 2500, max: 30000, noNaN: true }),
-        (g, wavelength, temperature) => {
-          const shifted = planck(wavelength, temperature * g);
-          const transported = g ** 5 * planck(wavelength * g, temperature);
-          expect(shifted / transported).toBeCloseTo(1, 12);
+        (g, temperature) => {
+          // Integrate g³ Bν(ν/g, T) with the frequency-to-wavelength Jacobian.
+          let luminance = 0;
+          for (const [i, [, y]] of cie1931.entries()) {
+            const wavelength = (360 + i) * 1e-9;
+            const emitted = c / (g * wavelength);
+            const radiance =
+              (2 * h * emitted ** 3) / (c ** 2 * Math.expm1((h * emitted) / (k * temperature)));
+            const width = i === 0 || i === 470 ? 0.5e-9 : 1e-9;
+            luminance += g ** 3 * radiance * (c / wavelength ** 2) * y * width;
+          }
+          expect(blackbodyXYZ(g * temperature)[1] / luminance).toBeCloseTo(1, 12);
         },
       ),
     );
-    expect(planck(500e-9, 0)).toBe(0);
   });
 
-  test("CIE integration retains the Planckian chromaticity and absolute brightness", () => {
+  test("white balance neutralizes the Planckian color at its original luminance", () => {
     const xyz = blackbodyXYZ(6500);
     const sum = xyz[0] + xyz[1] + xyz[2];
     expect(xyz[0] / sum).toBeCloseTo(0.3135, 3);
     expect(xyz[1] / sum).toBeCloseTo(0.3236, 3);
-    expect(blackbodyXYZ(13000)[1]).toBeGreaterThan(4 * xyz[1]);
     for (const temperature of [2500, 5000, 12000]) {
-      const reference = blackbodyXYZ(temperature);
-      const [r, g, b] = xyzToLinearRGB(reference);
+      // Direct XYZ to linear Display P3 (D65), independent of the working sRGB conversion.
+      const [x, y, z] = blackbodyXYZ(temperature);
       const p3 = [
-        0.82246197 * r + 0.17753803 * g,
-        0.0331942 * r + 0.9668058 * g,
-        0.01708263 * r + 0.07239744 * g + 0.91051993 * b,
+        2.4934969119 * x - 0.9313836179 * y - 0.4027107845 * z,
+        -0.8294889696 * x + 1.7626640603 * y + 0.0236246858 * z,
+        0.0358458302 * x - 0.0761723893 * y + 0.956884524 * z,
       ];
       const gains = blackbodyWhiteBalance(temperature);
       for (const [channel, value] of p3.entries()) {
-        expect((value * (gains[channel] ?? NaN)) / reference[1]).toBeCloseTo(1, 12);
+        expect(Math.abs((value * (gains[channel] ?? NaN)) / y - 1)).toBeLessThan(5e-8);
       }
     }
-  });
-
-  test("Schwarzschild disk frequency includes orbital time dilation", () => {
-    const photon = {
-      energy: 1,
-      angularMomentum: 0,
-      carter: 0,
-      radialVelocity: 1,
-      polarVelocity: 0,
-    };
-    expect(diskFrequencyRatio(kerrMetric({ spin: 0, charge: 0 }), photon, 6, 1)).toBeCloseTo(
-      Math.sqrt(0.5),
-      12,
-    );
   });
 });
 

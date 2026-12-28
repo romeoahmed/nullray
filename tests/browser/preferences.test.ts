@@ -29,7 +29,7 @@ function silentAudio(seconds: number): File {
   return new File([bytes], "silence.wav", { type: "audio/wav" });
 }
 
-test("local audio waits for a gesture, plays to completion and releases replaced files", async ({
+test("local audio waits for a gesture and releases replaced and cleared files", async ({
   root,
   onTestFinished,
 }) => {
@@ -46,17 +46,18 @@ test("local audio waits for a gesture, plays to completion and releases replaced
   await expect.poll(() => media.duration).toBe(0.3);
   await expect.element(element(root, "#audio-status", HTMLElement)).toHaveTextContent(short.name);
   expect(media.paused).toBe(true);
-  media.focus();
-  await userEvent.keyboard(" ");
-  await expect.poll(() => media.ended).toBe(true);
+  const replaced = media.src;
 
   await file.upload(silentAudio(10));
   await expect.poll(() => media.duration).toBe(10);
+  await expect(fetch(replaced)).rejects.toThrow(TypeError);
+  const playing = media.src;
   expect(media.paused).toBe(true);
   media.focus();
   await userEvent.keyboard(" ");
   await expect.poll(() => media.paused).toBe(false);
   await clear.click();
+  await expect(fetch(playing)).rejects.toThrow(TypeError);
   expect(media.paused).toBe(true);
   await expect.element(media).not.toHaveAttribute("src");
   await expect.element(media).not.toBeVisible();
@@ -73,7 +74,7 @@ test("bookmarks survive remount, undo and changes in another tab without overwri
   root,
   onTestFinished,
 }) => {
-  const key = "nullray.views.v1";
+  const key = "nullray.bookmarks.v1";
   const previous = localStorage.getItem(key);
   localStorage.removeItem(key);
   let subscription = new AbortController();

@@ -1,6 +1,14 @@
 import { compileShader, requestDevice, submitAndReadBuffer } from "../../src/gpu/device.ts";
-import { checkDevice } from "../support/gpu.ts";
-export { test, readPixels } from "../support/gpu.ts";
+import { createOptics } from "../../src/gpu/optics/engine.ts";
+import { checkDevice, test as deviceTest } from "../support/gpu.ts";
+export { readPixels } from "../support/gpu.ts";
+
+/** Keep the diffuse sky but omit point sources unless a test requests its own catalogue. */
+export const test = deviceTest.extend("optics", async ({ device }, { onCleanup }) => {
+  const optics = await createOptics(device, { catalogue: [] });
+  onCleanup(() => optics.dispose());
+  return optics;
+});
 
 interface ComputeResources {
   readonly entries: readonly GPUBindGroupEntry[];

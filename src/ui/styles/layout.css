@@ -54,6 +54,7 @@
     pointer-events: none;
   }
   .wordmark {
+    flex-shrink: 0;
     pointer-events: auto;
     gap: 0.825rem;
     padding-inline: 0.5rem;
@@ -121,6 +122,7 @@
   }
   .image-only {
     & .wordmark,
+    & #echo-clock,
     & .header-actions > button:not(#focus-view),
     & .observation,
     & .bottom-ui,
@@ -151,6 +153,7 @@
     pointer-events: none;
   }
   .toolbar,
+  #echo-clock,
   .photo-card,
   .legend,
   .panel,
@@ -188,7 +191,7 @@
   .photo-actions:has(#export-record:disabled) {
     display: none;
   }
-  #app:has(#comparison[open]) :is(.header-actions, .bottom-ui) {
+  #app:has(#comparison[open]) :is(.header-actions, #echo-clock, .bottom-ui) {
     visibility: hidden;
   }
   #app:has(#views-panel:popover-open) #open-views {

@@ -1,6 +1,7 @@
 import * as fc from "fast-check";
 import { describe, expect, test } from "vitest";
 
+import { matchingAccretionRate } from "../../src/physics/disk.ts";
 import { dot, cross } from "../../src/physics/vector.ts";
 import { createCamera, initialCamera, turnCamera } from "../../src/scene/camera.ts";
 import { fromComponents, navigationAxes, translateCamera } from "../../src/scene/navigation.ts";
@@ -155,7 +156,7 @@ describe("Coupled scene validation", () => {
     );
     expect(fixed.disk).toEqual(initialScene.disk);
     expect(followed.prepared.disk.inner).toBeCloseTo(5.9673, 4);
-    expect(followed.prepared.disk.outer).toBe(14);
+    expect(followed.prepared.disk.outer).toBe(initialScene.disk.outer);
     expect(followed.observer).toEqual(fixed.observer);
     for (const spin of [1e-16, 0.01]) {
       expect(createScene({ ...initialScene, space: { spin, charge: 0 } }).ok).toBe(true);
@@ -171,6 +172,28 @@ describe("Coupled scene validation", () => {
       expect(extreme.prepared.disk.inner).toBe(radius);
     }
     expect(createScene({ ...followed, space: { spin: 1, charge: 0 } }).ok).toBe(false);
+  });
+
+  test("the plunging photosphere changes the emitting edge without changing the circular annulus", () => {
+    const disk = { model: "plunge", inner: "isco", outer: initialScene.disk.outer } as const;
+    const scene = sceneFrom({ ...initialScene, disk }, initialScene);
+    const { prepared } = scene;
+    expect(prepared.emittingEdge).toBeCloseTo(2.2);
+    expect(prepared.disk.inner).toBe(6);
+    expect(prepared.disk.flux[0]).toBeGreaterThan(0);
+    const observer = { ...scene.observer, radius: 4, inclination: Math.PI / 2 };
+    expect(createScene({ ...scene, observer }, scene).ok).toBe(false);
+    expect(createScene({ ...scene, plasma: initialPlasma }, scene).ok).toBe(false);
+    expect(createScene({ ...scene, space: { spin: 0, charge: 0.1 } }, scene).ok).toBe(false);
+    const accretionRate = matchingAccretionRate(prepared.disk, scene.massSolar, 4800);
+    const steady = sceneFrom(
+      { ...scene, disk: { ...disk, model: "steady", accretionRate } },
+      scene,
+    );
+    expect(steady.prepared.emittingEdge).toBe(6);
+    expect(steady.prepared.disk.flux[0]).toBe(0);
+    expect(steady.prepared.peakTemperature).toBe(4800);
+    expect(createScene({ ...steady, observer }, steady).ok).toBe(true);
   });
 
   test("the heated cutoff admits a propagating polar line of sight through the entire cycle", () => {
